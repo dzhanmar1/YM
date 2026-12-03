@@ -780,11 +780,14 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             )}
 
             {/* HERO: Моя Волна (Glass Stage + Living Console) */}
-            <section className="glass-surface rounded-3xl p-6 lg:p-8 flex flex-col md:flex-row items-center justify-between gap-6 lg:gap-10 relative overflow-hidden">
+            <section className="bg-[#151822]/92 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_18px_44px_-14px_rgba(0,0,0,0.72)] rounded-3xl p-6 lg:p-8 flex flex-col md:flex-row items-center justify-between gap-6 lg:gap-10 relative overflow-hidden">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute -top-20 -left-16 w-80 h-80 rounded-full blur-3xl opacity-25 transition-colors duration-700"
-                style={{ backgroundColor: 'var(--dynamic-accent)' }}
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    'radial-gradient(circle at 12% 18%, rgba(var(--dynamic-accent-rgb), 0.2) 0%, transparent 58%)',
+                }}
               />
 
               <div className="flex-1 min-w-0 z-10 flex flex-col gap-4 w-full">

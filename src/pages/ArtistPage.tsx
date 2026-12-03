@@ -200,7 +200,7 @@ export function ArtistPage({ artistId, name }: ArtistPageProps) {
           {details.albums.length > 0 && (
             <section>
               <h2 className="font-display text-lg font-bold mb-3">Альбомы</h2>
-              <div className="grid grid-cols-2 sm:ym-grid-cards gap-3.5 md:grid-cols-none">
+              <div className="ym-grid-cards">
                 {details.albums.slice(0, 15).map((alb) => (
                   <button
                     key={alb.id}

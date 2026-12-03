@@ -233,6 +233,11 @@ export function AudioEngine() {
         if (!el) return;
         try {
           isSwitchingTrackRef.current = true;
+          if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+          switchTimerRef.current = setTimeout(() => {
+            isSwitchingTrackRef.current = false;
+            switchTimerRef.current = null;
+          }, 350);
           const resolved = new URL(url, window.location.href).href;
           if (el.src !== resolved) {
             el.src = url;
@@ -292,6 +297,8 @@ export function AudioEngine() {
       window.removeEventListener('touchstart', handleUserInteraction);
       window.removeEventListener('touchend', handleUserInteraction);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+      if (emitStateTimerRef.current) clearTimeout(emitStateTimerRef.current);
       audio.pause();
       audio.src = '';
       if (audioCtxRef.current) {
@@ -360,6 +367,8 @@ export function AudioEngine() {
 
   const playPromiseRef = useRef<Promise<void> | null>(null);
   const isSwitchingTrackRef = useRef(false);
+  const switchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const emitStateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 4. Stream URL changed
   useEffect(() => {
@@ -663,10 +672,12 @@ export function AudioEngine() {
 
   // 10. Sync player state to mini window whenever metadata, controls, or wave mode change (Tauri desktop only)
   const lyricsForMini = useLyricsStore((s) => s.lyrics);
-  const emitFullState = useCallback(() => {
+  const emitFullStateNow = useCallback(() => {
     if (!isTauri()) return;
     const isLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
     const curTime = audioRef.current ? audioRef.current.currentTime : 0;
+    const qStart = Math.max(0, queueIndex - 20);
+    const miniQueue = queue.slice(qStart, qStart + 80);
     const stateJson = JSON.stringify({
       currentTrack,
       isPlaying,
@@ -675,8 +686,10 @@ export function AudioEngine() {
       volume,
       isMuted,
       isLiked,
-      queue,
-      queueIndex,
+      queue: miniQueue,
+      queueIndex: Math.max(0, queueIndex - qStart),
+      queueOffset: qStart,
+      queueTotal: queue.length,
       lyrics: lyricsForMini,
       activeLineIndex: useLyricsStore.getState().activeLineIndex,
       eqPreset: useEqualizerStore.getState().preset,
@@ -688,13 +701,24 @@ export function AudioEngine() {
   }, [currentTrack, isPlaying, duration, volume, isMuted, likedIds, queue, queueIndex, lyricsForMini, waveMode, waveStationId, waveModeId]);
 
   useEffect(() => {
-    emitFullState();
-  }, [emitFullState]);
+    if (!isTauri()) return;
+    if (emitStateTimerRef.current) clearTimeout(emitStateTimerRef.current);
+    emitStateTimerRef.current = setTimeout(() => {
+      emitStateTimerRef.current = null;
+      emitFullStateNow();
+    }, 60);
+    return () => {
+      if (emitStateTimerRef.current) {
+        clearTimeout(emitStateTimerRef.current);
+        emitStateTimerRef.current = null;
+      }
+    };
+  }, [emitFullStateNow]);
 
-  const emitFullStateRef = useRef(emitFullState);
+  const emitFullStateRef = useRef(emitFullStateNow);
   useEffect(() => {
-    emitFullStateRef.current = emitFullState;
-  }, [emitFullState]);
+    emitFullStateRef.current = emitFullStateNow;
+  }, [emitFullStateNow]);
 
   // 10b. Stream lightweight audio energy to mini player window for reactive background visualizer
   useEffect(() => {

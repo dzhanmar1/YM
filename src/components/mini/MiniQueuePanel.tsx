@@ -10,6 +10,7 @@ interface TrackSimple {
 interface MiniQueuePanelProps {
   queue: TrackSimple[];
   queueIndex: number;
+  queueOffset?: number;
   isPlaying: boolean;
   sendAction: (action: string, payload?: unknown) => void;
 }
@@ -17,6 +18,7 @@ interface MiniQueuePanelProps {
 export function MiniQueuePanel({
   queue,
   queueIndex,
+  queueOffset = 0,
   isPlaying,
   sendAction,
 }: MiniQueuePanelProps) {
@@ -39,7 +41,10 @@ export function MiniQueuePanel({
     e.preventDefault();
     const sourceIndex = draggedIdx !== null ? draggedIdx : Number(e.dataTransfer.getData('text/plain'));
     if (!Number.isNaN(sourceIndex) && sourceIndex !== targetIndex) {
-      sendAction('move_queue_item', { from: sourceIndex, to: targetIndex });
+      sendAction('move_queue_item', {
+        from: sourceIndex + queueOffset,
+        to: targetIndex + queueOffset,
+      });
     }
     setDraggedIdx(null);
     setDragOverIdx(null);
@@ -71,10 +76,11 @@ export function MiniQueuePanel({
               const isCurrent = idx === queueIndex;
               const isDragging = draggedIdx === idx;
               const isDragTarget = dragOverIdx === idx && draggedIdx !== idx;
+              const globalIdx = idx + queueOffset;
 
               return (
                 <div
-                  key={`${t.id}-${idx}`}
+                  key={`${t.id}-${globalIdx}`}
                   draggable
                   onDragStart={(e) => handleDragStart(e, idx)}
                   onDragOver={(e) => handleDragOver(e, idx)}
@@ -89,7 +95,7 @@ export function MiniQueuePanel({
                     opacity: isDragging ? 0.35 : 1,
                     borderTop: isDragTarget ? '2px solid var(--dynamic-accent)' : undefined,
                   }}
-                  onClick={() => sendAction('play_queue_index', idx)}
+                  onClick={() => sendAction('play_queue_index', globalIdx)}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1 }}>
                     <span
@@ -111,12 +117,12 @@ export function MiniQueuePanel({
                           fontFamily: 'var(--font-mono)',
                           fontSize: 10,
                           color: 'var(--text-dim)',
-                          width: 18,
+                          width: 22,
                           textAlign: 'center',
                           flexShrink: 0,
                         }}
                       >
-                        {String(idx + 1).padStart(2, '0')}
+                        {String(globalIdx + 1).padStart(2, '0')}
                       </span>
                     )}
 
@@ -154,10 +160,10 @@ export function MiniQueuePanel({
                     <button
                       type="button"
                       className="mp-icon-btn"
-                      disabled={idx === 0}
-                      onClick={() => sendAction('move_queue_item', { from: idx, to: idx - 1 })}
+                      disabled={globalIdx === 0}
+                      onClick={() => sendAction('move_queue_item', { from: globalIdx, to: globalIdx - 1 })}
                       title="Выше"
-                      style={{ opacity: idx === 0 ? 0.25 : 1, width: 20, height: 20 }}
+                      style={{ opacity: globalIdx === 0 ? 0.25 : 1, width: 20, height: 20 }}
                     >
                       <ChevronUp size={12} />
                     </button>
@@ -165,7 +171,7 @@ export function MiniQueuePanel({
                       type="button"
                       className="mp-icon-btn"
                       disabled={idx === queue.length - 1}
-                      onClick={() => sendAction('move_queue_item', { from: idx, to: idx + 1 })}
+                      onClick={() => sendAction('move_queue_item', { from: globalIdx, to: globalIdx + 1 })}
                       title="Ниже"
                       style={{ opacity: idx === queue.length - 1 ? 0.25 : 1, width: 20, height: 20 }}
                     >
@@ -174,7 +180,7 @@ export function MiniQueuePanel({
                     <button
                       type="button"
                       className="mp-icon-btn"
-                      onClick={() => sendAction('remove_from_queue', idx)}
+                      onClick={() => sendAction('remove_from_queue', globalIdx)}
                       title="Удалить"
                       style={{ width: 20, height: 20 }}
                     >

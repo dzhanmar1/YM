@@ -188,6 +188,38 @@ export function ImmersiveNowPlaying() {
   // Mobile Player Drag-to-Dismiss Gesture
   const mobilePlayerRef = useRef<HTMLDivElement | null>(null);
   const mobileBackdropRef = useRef<HTMLDivElement | null>(null);
+  const isDismissingMobileRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      isDismissingMobileRef.current = false;
+    }
+  }, [isOpen]);
+
+  const closeMobilePlayerAnimated = useCallback(() => {
+    if (isDismissingMobileRef.current) return;
+    isDismissingMobileRef.current = true;
+    const sheetEl = mobilePlayerRef.current;
+    const backdropEl = mobileBackdropRef.current;
+
+    if (sheetEl) {
+      sheetEl.style.animation = 'none';
+      sheetEl.style.willChange = 'transform, border-radius';
+      sheetEl.style.transition =
+        'transform 0.25s cubic-bezier(0.32, 0, 0.67, 0), border-radius 0.2s ease';
+      sheetEl.style.transform = 'translate3d(0, 100%, 0) scale(0.92)';
+      sheetEl.style.borderRadius = '28px';
+    }
+    if (backdropEl) {
+      backdropEl.style.animation = 'none';
+      backdropEl.style.transition = 'opacity 0.22s ease-out';
+      backdropEl.style.opacity = '0';
+    }
+    setTimeout(() => {
+      setNowPlayingOpen(false);
+    }, 255);
+  }, [setNowPlayingOpen]);
+
   const dismissGesture = useRef({
     startY: 0,
     startX: 0,
@@ -200,7 +232,7 @@ export function ImmersiveNowPlaying() {
   });
 
   const handleMobileTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
+    if (isDismissingMobileRef.current || e.touches.length !== 1) return;
     const touch = e.touches[0];
     const now = performance.now();
     const state = dismissGesture.current;
@@ -213,16 +245,18 @@ export function ImmersiveNowPlaying() {
     state.recentTouches = [{ y: touch.clientY, t: now }];
 
     if (mobilePlayerRef.current) {
+      mobilePlayerRef.current.style.animation = 'none';
       mobilePlayerRef.current.style.transition = 'none';
       mobilePlayerRef.current.style.willChange = 'transform, border-radius';
     }
     if (mobileBackdropRef.current) {
+      mobileBackdropRef.current.style.animation = 'none';
       mobileBackdropRef.current.style.transition = 'none';
     }
   };
 
   const handleMobileTouchMove = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
+    if (isDismissingMobileRef.current || e.touches.length !== 1) return;
     const touch = e.touches[0];
     const state = dismissGesture.current;
     const now = performance.now();
@@ -257,7 +291,7 @@ export function ImmersiveNowPlaying() {
     const isPast = visualY >= threshold;
     if (isPast && !state.thresholdCrossed) {
       state.thresholdCrossed = true;
-      triggerHaptic('selection');
+      triggerHaptic('selection', { fromTouchMove: true });
     } else if (!isPast && state.thresholdCrossed) {
       state.thresholdCrossed = false;
     }
@@ -279,7 +313,7 @@ export function ImmersiveNowPlaying() {
 
   const handleMobileTouchEnd = () => {
     const state = dismissGesture.current;
-    if (!state.isDragging) return;
+    if (!state.isDragging || isDismissingMobileRef.current) return;
     state.isDragging = false;
     if (state.rafId) cancelAnimationFrame(state.rafId);
 
@@ -297,19 +331,7 @@ export function ImmersiveNowPlaying() {
 
     if (reachedThreshold || isQuickFlickDown) {
       triggerHaptic('medium');
-      if (mobilePlayerRef.current) {
-        mobilePlayerRef.current.style.transition =
-          'transform 0.25s cubic-bezier(0.32, 0, 0.67, 0), border-radius 0.2s ease';
-        mobilePlayerRef.current.style.transform = 'translate3d(0, 100%, 0) scale(0.92)';
-        mobilePlayerRef.current.style.borderRadius = '28px';
-      }
-      if (mobileBackdropRef.current) {
-        mobileBackdropRef.current.style.transition = 'opacity 0.22s ease-out';
-        mobileBackdropRef.current.style.opacity = '0';
-      }
-      setTimeout(() => {
-        setNowPlayingOpen(false);
-      }, 220);
+      closeMobilePlayerAnimated();
     } else {
       if (mobilePlayerRef.current) {
         mobilePlayerRef.current.style.transition =
@@ -513,7 +535,7 @@ export function ImmersiveNowPlaying() {
                 type="button"
                 onClick={() => {
                   triggerHaptic('selection');
-                  setNowPlayingOpen(false);
+                  closeMobilePlayerAnimated();
                 }}
                 aria-label="Свернуть плеер"
                 className="py-gutter-xs px-gutter-xl focus:outline-none spring-press"

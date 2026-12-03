@@ -265,6 +265,7 @@ export function App() {
       };
       if (detailStageRef.current) {
         detailStageRef.current.style.transition = 'none';
+        detailStageRef.current.style.animation = 'none';
       }
     },
     [isMobile, stack.length]
@@ -313,11 +314,14 @@ export function App() {
 
   return (
     <div className="flex flex-col h-[100dvh] w-screen overflow-hidden bg-dark-surface text-dark-on-surface relative select-none">
-      {/* Subtle Dynamic Cover Ambient Top Glow */}
+      {/* Subtle Dynamic Cover Ambient Top Glow (Zero-blur GPU gradient) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[min(900px,95vw)] h-[260px] rounded-full blur-[110px] opacity-20 transition-colors duration-700 z-0"
-        style={{ backgroundColor: 'var(--dynamic-accent)' }}
+        className="pointer-events-none absolute top-0 left-0 right-0 h-[280px] z-0"
+        style={{
+          background:
+            'radial-gradient(ellipse 68% 100% at 50% 0%, rgba(var(--dynamic-accent-rgb), 0.16) 0%, transparent 72%)',
+        }}
       />
 
       {/* Invisible Audio Engine & Background State Sync */}

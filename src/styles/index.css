@@ -148,15 +148,6 @@ button:active {
   animation: heart-pop 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
-@keyframes modal-sheet-up {
-  from { transform: translateY(100%); opacity: 0.5; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-.animate-sheet-up {
-  animation: modal-sheet-up 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
 /* Range input slider styling */
 input[type="range"] {
   -webkit-appearance: none;
@@ -221,13 +212,13 @@ input[type="range"]:active::-webkit-slider-thumb {
 
 @media (prefers-reduced-motion: no-preference) {
   .nav-enter-forward {
-    animation: navSlideInRight 0.24s cubic-bezier(0.2, 0, 0, 1) forwards;
+    animation: navSlideInRight 0.24s cubic-bezier(0.2, 0, 0, 1);
   }
   .nav-enter-backward {
-    animation: navSlideInLeft 0.24s cubic-bezier(0.2, 0, 0, 1) forwards;
+    animation: navSlideInLeft 0.24s cubic-bezier(0.2, 0, 0, 1);
   }
   .nav-enter-tab {
-    animation: navTabFade 0.18s cubic-bezier(0.2, 0, 0, 1) forwards;
+    animation: navTabFade 0.18s cubic-bezier(0.2, 0, 0, 1);
   }
 }
 
@@ -236,7 +227,7 @@ input[type="range"]:active::-webkit-slider-thumb {
   to { opacity: 1; }
 }
 .animate-fade-in {
-  animation: fadeIn 0.18s ease-out forwards;
+  animation: fadeIn 0.18s ease-out;
 }
 
 @keyframes slideInRight {
@@ -351,6 +342,17 @@ input, textarea {
   gap: 14px;
 }
 
+@media (max-width: 639px) {
+  .ym-grid-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .ym-grid-cards-sm {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
 @keyframes heartPop {
   0% { transform: scale(1); }
   35% { transform: scale(1.38); }
@@ -370,7 +372,7 @@ input, textarea {
   }
 }
 .animate-sheet-up {
-  animation: sheetSlideUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: sheetSlideUp 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes eqBarBounce {

@@ -121,7 +121,7 @@ export function MobileMiniPlayer() {
 
         if (pullUpDist >= 45 && !state.thresholdCrossed) {
           state.thresholdCrossed = true;
-          triggerHaptic('selection');
+          triggerHaptic('selection', { fromTouchMove: true });
         } else if (pullUpDist < 45 && state.thresholdCrossed) {
           state.thresholdCrossed = false;
         }
@@ -139,7 +139,7 @@ export function MobileMiniPlayer() {
       // Threshold micro-haptic
       if (absDist >= threshold && !state.thresholdCrossed) {
         state.thresholdCrossed = true;
-        triggerHaptic('selection');
+        triggerHaptic('selection', { fromTouchMove: true });
       } else if (absDist < threshold && state.thresholdCrossed) {
         state.thresholdCrossed = false;
       }

@@ -161,7 +161,7 @@ export const TrackItemRow = memo(function TrackItemRow({
 
     if (absDist >= threshold && !state.thresholdCrossed) {
       state.thresholdCrossed = true;
-      triggerHaptic('selection');
+      triggerHaptic('selection', { fromTouchMove: true });
     } else if (absDist < threshold && state.thresholdCrossed) {
       state.thresholdCrossed = false;
     }

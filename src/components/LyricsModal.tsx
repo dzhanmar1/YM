@@ -54,7 +54,7 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
     }).catch(() => {});
   };
 
-  const { sheetRef } = useDraggableSheet({
+  const { sheetRef, dismissWithAnimation } = useDraggableSheet({
     onDismiss: () => onBackToPlayer?.(),
     backdropRef,
     scrollContainerRef,
@@ -65,7 +65,7 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
     <div className="absolute inset-0 z-30 flex items-end justify-center overflow-hidden">
       <div
         ref={backdropRef}
-        onClick={() => onBackToPlayer?.()}
+        onClick={dismissWithAnimation}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in"
       />
 
@@ -81,7 +81,7 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
               type="button"
               onClick={() => {
                 triggerHaptic('selection');
-                onBackToPlayer?.();
+                dismissWithAnimation();
               }}
               aria-label="Вернуться к обложке"
               className="py-1 px-gutter-xl focus:outline-none spring-press"
@@ -206,7 +206,7 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
               type="button"
               onClick={() => {
                 triggerHaptic('selection');
-                onBackToPlayer?.();
+                dismissWithAnimation();
               }}
               className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-white/[0.06] border border-white/[0.08] text-white hover:bg-white/[0.1] spring-press"
             >

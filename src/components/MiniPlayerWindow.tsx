@@ -40,6 +40,8 @@ interface MiniMetaState {
   isLiked: boolean;
   queue: TrackItem[];
   queueIndex: number;
+  queueOffset?: number;
+  queueTotal?: number;
   lyrics: { lines: LyricLine[]; is_synced: boolean } | null;
   eqPreset?: EqualizerPreset;
   waveMode?: boolean;
@@ -216,6 +218,8 @@ export function MiniPlayerWindow() {
         isLiked: p.isLiked,
         queue: p.queue || [],
         queueIndex: p.queueIndex || 0,
+        queueOffset: p.queueOffset || 0,
+        queueTotal: p.queueTotal ?? (p.queue?.length || 0),
         lyrics: p.lyrics || null,
         eqPreset: p.eqPreset || 'flat',
         waveMode: p.waveMode ?? false,
@@ -677,7 +681,13 @@ export function MiniPlayerWindow() {
             <MiniLyricsPanel lyrics={lyrics} activeLineIndex={activeLineIndex} sendAction={sendAction} />
           )}
           {activeDrawer === 'queue' && (
-            <MiniQueuePanel queue={queue} queueIndex={queueIndex} isPlaying={isPlaying} sendAction={sendAction} />
+            <MiniQueuePanel
+              queue={queue}
+              queueIndex={queueIndex}
+              queueOffset={meta.queueOffset || 0}
+              isPlaying={isPlaying}
+              sendAction={sendAction}
+            />
           )}
           {activeDrawer === 'wave' && (
             <MiniWavePanel

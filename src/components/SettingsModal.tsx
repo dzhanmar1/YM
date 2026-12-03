@@ -11,7 +11,7 @@ export function SettingsModal() {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
 
-  const { sheetRef } = useDraggableSheet({
+  const { sheetRef, dismissWithAnimation } = useDraggableSheet({
     isOpen: settingsOpen && isMobile,
     onDismiss: () => setSettingsOpen(false),
     backdropRef,
@@ -19,6 +19,11 @@ export function SettingsModal() {
     dragHandleSelector: '.sheet-drag-handle',
     threshold: 85,
   });
+
+  const handleClose = () => {
+    if (isMobile) dismissWithAnimation();
+    else setSettingsOpen(false);
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -33,16 +38,17 @@ export function SettingsModal() {
   if (!settingsOpen) return null;
 
   return (
-    <div
-      ref={backdropRef}
-      className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
-      onClick={() => setSettingsOpen(false)}
-    >
+    <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 select-none">
+      <div
+        ref={backdropRef}
+        className="absolute inset-0 bg-black/75 backdrop-blur-md animate-fade-in"
+        onClick={handleClose}
+      />
       <div
         ref={isMobile ? sheetRef : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{ willChange: isMobile ? 'transform' : 'auto' }}
-        className={`w-full sm:max-w-2xl glass-surface flex flex-col overflow-hidden text-dark-on-surface overscroll-contain ${
+        className={`relative z-10 w-full sm:max-w-2xl glass-surface flex flex-col overflow-hidden text-dark-on-surface overscroll-contain ${
           isMobile
             ? 'rounded-t-3xl h-[88vh] animate-sheet-up pb-[calc(18px+var(--sab,0px))]'
             : 'rounded-2xl h-[84vh] max-h-[800px]'
@@ -68,7 +74,7 @@ export function SettingsModal() {
 
           <button
             type="button"
-            onClick={() => setSettingsOpen(false)}
+            onClick={handleClose}
             aria-label="Закрыть (Esc)"
             className="w-8 h-8 rounded-lg bg-dark-surface-container-low border border-dark-outline-variant text-muted hover:text-dark-on-surface flex items-center justify-center active:scale-95 transition-transform"
           >

@@ -13,10 +13,36 @@ export interface PersistedPlayerState {
 }
 
 const STORAGE_KEY = 'ym_player_session_state';
+const FLUSH_DELAY_MS = 250;
+
+let cachedState: PersistedPlayerState | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let unloadListenersAttached = false;
+
+function flushPlayerStateToStorage(): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (!cachedState) return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cachedState));
+  } catch (e) {
+    console.warn('Failed to persist player state:', e);
+  }
+}
+
+function ensureUnloadListeners(): void {
+  if (unloadListenersAttached || typeof window === 'undefined') return;
+  unloadListenersAttached = true;
+  window.addEventListener('pagehide', flushPlayerStateToStorage);
+  window.addEventListener('beforeunload', flushPlayerStateToStorage);
+}
 
 export function savePlayerState(state: Partial<PersistedPlayerState>) {
   try {
-    const existing = loadPlayerState() || {
+    ensureUnloadListeners();
+    const existing = cachedState || loadPlayerState() || {
       currentTrack: null,
       queue: [],
       queueIndex: 0,
@@ -28,7 +54,7 @@ export function savePlayerState(state: Partial<PersistedPlayerState>) {
       playbackSource: 'Моя волна',
     };
 
-    const merged = { ...existing, ...state };
+    const merged: PersistedPlayerState = { ...existing, ...state };
     // Limit queue size in storage to max 100 tracks to avoid large localStorage payload
     if (merged.queue && merged.queue.length > 100) {
       merged.queue = merged.queue.slice(0, 100);
@@ -38,18 +64,24 @@ export function savePlayerState(state: Partial<PersistedPlayerState>) {
       merged.history = merged.history.slice(0, 100);
     }
 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    cachedState = merged;
+
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+    }
+    flushTimer = setTimeout(flushPlayerStateToStorage, FLUSH_DELAY_MS);
   } catch (e) {
     console.warn('Failed to persist player state:', e);
   }
 }
 
 export function loadPlayerState(): PersistedPlayerState | null {
+  if (cachedState) return cachedState;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return {
+    const loaded: PersistedPlayerState = {
       currentTrack: parsed.currentTrack || null,
       queue: Array.isArray(parsed.queue) ? parsed.queue : [],
       queueIndex: typeof parsed.queueIndex === 'number' ? parsed.queueIndex : 0,
@@ -60,6 +92,8 @@ export function loadPlayerState(): PersistedPlayerState | null {
       history: Array.isArray(parsed.history) ? parsed.history : [],
       playbackSource: typeof parsed.playbackSource === 'string' ? parsed.playbackSource : 'Моя волна',
     };
+    cachedState = loaded;
+    return loaded;
   } catch (e) {
     console.warn('Failed to load persisted player state:', e);
     return null;

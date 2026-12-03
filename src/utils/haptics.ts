@@ -13,8 +13,15 @@ export type HapticStyle =
   | 'warning'
   | 'error';
 
+export interface HapticOptions {
+  /** Skip synthetic iOS switch click during active touchmove so WebKit touch/scroll tracking never stalls */
+  fromTouchMove?: boolean;
+}
+
 const HAPTICS_STORAGE_KEY = 'ym_haptics_enabled';
+const IOS_TAPTIC_COOLDOWN_MS = 60;
 let iosSwitchLabelEl: HTMLLabelElement | null = null;
+let lastIosTapticAt = 0;
 
 export function isHapticsEnabled(): boolean {
   if (typeof window === 'undefined') return true;
@@ -35,24 +42,33 @@ function isAppleTouchEnvironment(): boolean {
 }
 
 function triggerIosTapticSwitch(): void {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || !document.body) return;
+  const now = performance.now();
+  if (now - lastIosTapticAt < IOS_TAPTIC_COOLDOWN_MS) return;
+  lastIosTapticAt = now;
+
   try {
     if (!iosSwitchLabelEl) {
       const label = document.createElement('label');
       label.setAttribute('aria-hidden', 'true');
       label.style.position = 'fixed';
-      label.style.top = '-9999px';
-      label.style.left = '-9999px';
-      label.style.width = '1px';
-      label.style.height = '1px';
-      label.style.opacity = '0.001';
-      label.style.pointerEvents = 'none';
+      label.style.top = '0px';
+      label.style.left = '0px';
+      label.style.width = '0px';
+      label.style.height = '0px';
       label.style.overflow = 'hidden';
+      label.style.opacity = '0';
+      label.style.pointerEvents = 'none';
+      label.style.zIndex = '-1';
 
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.setAttribute('switch', '');
       input.tabIndex = -1;
+
+      label.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
 
       label.appendChild(input);
       document.body.appendChild(label);
@@ -64,7 +80,7 @@ function triggerIosTapticSwitch(): void {
   }
 }
 
-export function triggerHaptic(style: HapticStyle = 'light'): void {
+export function triggerHaptic(style: HapticStyle = 'light', options?: HapticOptions): void {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
   if (!isHapticsEnabled()) return;
 
@@ -104,6 +120,7 @@ export function triggerHaptic(style: HapticStyle = 'light'): void {
     }
 
     if (isAppleTouchEnvironment()) {
+      if (options?.fromTouchMove) return;
       triggerIosTapticSwitch();
     }
   } catch {

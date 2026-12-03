@@ -26,15 +26,14 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
   const {
     threshold = 100,
     velocityThreshold = 0.5,
-    onDismiss,
-    onProgress,
-    backdropRef,
     dragHandleSelector,
     scrollContainerRef,
+    backdropRef,
     isOpen = true,
   } = options;
 
   const sheetRef = useRef<T | null>(null);
+  const isDismissingRef = useRef(false);
 
   const stateRef = useRef({
     startY: 0,
@@ -52,22 +51,49 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
+  useEffect(() => {
+    if (isOpen) {
+      isDismissingRef.current = false;
+    }
+  }, [isOpen]);
+
+  const dismissWithAnimation = useCallback(() => {
+    if (isDismissingRef.current) return;
+    isDismissingRef.current = true;
+
+    const sheetEl = sheetRef.current;
+    const backdropEl = backdropRef?.current;
+
+    if (sheetEl) {
+      sheetEl.style.animation = 'none';
+      sheetEl.style.willChange = 'transform';
+      sheetEl.style.transition = 'transform 0.24s cubic-bezier(0.32, 0, 0.67, 0)';
+      sheetEl.style.transform = 'translate3d(0, 100%, 0)';
+    }
+    if (backdropEl) {
+      backdropEl.style.animation = 'none';
+      backdropEl.style.transition = 'opacity 0.22s ease-out';
+      backdropEl.style.opacity = '0';
+    }
+
+    setTimeout(() => {
+      optionsRef.current.onDismiss();
+    }, 245);
+  }, [backdropRef]);
+
   const handleTouchStart = useCallback(
     (e: TouchEvent) => {
-      if (!isOpen || e.touches.length !== 1) return;
+      if (!isOpen || isDismissingRef.current || e.touches.length !== 1) return;
       const touch = e.touches[0];
       const target = e.target as HTMLElement;
 
-      // Check if touching a drag handle
       const isHandle = dragHandleSelector
         ? Boolean(target.closest(dragHandleSelector))
         : false;
 
-      // Check if scroll container is at top
       const scrollEl = scrollContainerRef?.current;
       const isAtScrollTop = scrollEl ? scrollEl.scrollTop <= 2 : true;
 
-      // Only initiate drag if at top or touching drag handle
       if (!isHandle && !isAtScrollTop) {
         return;
       }
@@ -85,10 +111,12 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
       state.recentTouches = [{ y: touch.clientY, t: now }];
 
       if (sheetRef.current) {
+        sheetRef.current.style.animation = 'none';
         sheetRef.current.style.transition = 'none';
         sheetRef.current.style.willChange = 'transform';
       }
       if (backdropRef?.current) {
+        backdropRef.current.style.animation = 'none';
         backdropRef.current.style.transition = 'none';
       }
     },
@@ -97,7 +125,7 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
 
   const handleTouchMove = useCallback(
     (e: TouchEvent) => {
-      if (!isOpen || e.touches.length !== 1) return;
+      if (!isOpen || isDismissingRef.current || e.touches.length !== 1) return;
       const state = stateRef.current;
       const touch = e.touches[0];
       const now = performance.now();
@@ -105,14 +133,12 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
       const dy = touch.clientY - state.startY;
       const dx = touch.clientX - state.startX;
 
-      // Direction lock check
       if (!state.directionLocked) {
         const absX = Math.abs(dx);
         const absY = Math.abs(dy);
 
         if (absX > 8 || absY > 8) {
           state.directionLocked = true;
-          // If moving horizontally or scrolling up into negative territory without handle
           if (absX > absY) {
             state.isDragging = false;
             return;
@@ -123,13 +149,12 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
           }
           state.isDragging = true;
         } else {
-          return; // Deadzone
+          return;
         }
       }
 
       if (!state.isDragging) return;
 
-      // Coordinate with scroll container: if user drags down when scrolled down, don't intercept
       const scrollEl = scrollContainerRef?.current;
       if (scrollEl && !state.isHandleDrag && scrollEl.scrollTop > 0) {
         state.isDragging = false;
@@ -144,18 +169,15 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
       state.recentTouches.push({ y: touch.clientY, t: now });
       if (state.recentTouches.length > 5) state.recentTouches.shift();
 
-      // Compute visual transform with rubber banding if pulled up
       let visualY = dy;
       if (dy < 0) {
-        // Rubber-band resistance when pulling upwards
         visualY = -Math.pow(Math.abs(dy), 0.65) * 2;
       }
 
-      // Check threshold for haptic tick
       const isPast = visualY >= threshold;
       if (isPast && !state.thresholdCrossed) {
         state.thresholdCrossed = true;
-        triggerHaptic('selection');
+        triggerHaptic('selection', { fromTouchMove: true });
       } else if (!isPast && state.thresholdCrossed) {
         state.thresholdCrossed = false;
       }
@@ -177,12 +199,11 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
 
   const handleTouchEnd = useCallback(() => {
     const state = stateRef.current;
-    if (!state.isDragging) return;
+    if (!state.isDragging || isDismissingRef.current) return;
     state.isDragging = false;
 
     if (state.rafId) cancelAnimationFrame(state.rafId);
 
-    // Compute velocity (px/ms)
     let vy = 0;
     if (state.recentTouches.length >= 2) {
       const first = state.recentTouches[0];
@@ -196,21 +217,9 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
     const reachedThreshold = dy >= threshold;
 
     if (reachedThreshold || isQuickFlickDown) {
-      // Dismiss committed!
       triggerHaptic('medium');
-      if (sheetRef.current) {
-        sheetRef.current.style.transition = 'transform 0.24s cubic-bezier(0.32, 0, 0.67, 0)';
-        sheetRef.current.style.transform = 'translate3d(0, 100%, 0)';
-      }
-      if (backdropRef?.current) {
-        backdropRef.current.style.transition = 'opacity 0.22s ease-out';
-        backdropRef.current.style.opacity = '0';
-      }
-      setTimeout(() => {
-        optionsRef.current.onDismiss();
-      }, 210);
+      dismissWithAnimation();
     } else {
-      // Snap back to open position
       if (sheetRef.current) {
         sheetRef.current.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
         sheetRef.current.style.transform = 'translate3d(0, 0, 0)';
@@ -226,7 +235,7 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
       }
       optionsRef.current.onProgress?.(1, 0);
     }
-  }, [backdropRef, threshold, velocityThreshold]);
+  }, [backdropRef, dismissWithAnimation, threshold, velocityThreshold]);
 
   useEffect(() => {
     const el = sheetRef.current;
@@ -246,5 +255,5 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
     };
   }, [handleTouchStart, handleTouchMove, handleTouchEnd, isOpen]);
 
-  return { sheetRef };
+  return { sheetRef, dismissWithAnimation };
 }

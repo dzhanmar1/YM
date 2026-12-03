@@ -65,12 +65,18 @@ export const WaveSettingsModal: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   const backdropRef = useRef<HTMLDivElement | null>(null);
-  const { sheetRef } = useDraggableSheet({
+  const { sheetRef, dismissWithAnimation } = useDraggableSheet({
     isOpen: waveSettingsOpen && isMobile,
     onDismiss: () => setWaveSettingsOpen(false),
     backdropRef,
     threshold: 85,
+    dragHandleSelector: '.sheet-drag-handle',
   });
+
+  const handleClose = () => {
+    if (isMobile) dismissWithAnimation();
+    else setWaveSettingsOpen(false);
+  };
 
   useEffect(() => {
     if (!waveSettingsOpen) return;
@@ -143,16 +149,17 @@ export const WaveSettingsModal: React.FC = () => {
   if (!waveSettingsOpen) return null;
 
   return (
-    <div
-      ref={backdropRef}
-      className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
-      onClick={() => setWaveSettingsOpen(false)}
-    >
+    <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 select-none">
+      <div
+        ref={backdropRef}
+        className="absolute inset-0 bg-black/75 backdrop-blur-md animate-fade-in"
+        onClick={handleClose}
+      />
       <div
         ref={isMobile ? sheetRef : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{ willChange: isMobile ? 'transform' : 'auto' }}
-        className={`w-full sm:max-w-lg glass-surface flex flex-col gap-5 overflow-y-auto no-scrollbar text-dark-on-surface overscroll-contain ${
+        className={`relative z-10 w-full sm:max-w-lg glass-surface flex flex-col gap-5 overflow-y-auto no-scrollbar text-dark-on-surface overscroll-contain ${
           isMobile
             ? 'rounded-t-3xl max-h-[90vh] animate-sheet-up pb-[calc(18px+var(--sab,0px))] px-5 pt-3'
             : 'rounded-2xl max-h-[88vh] p-6'
@@ -160,13 +167,13 @@ export const WaveSettingsModal: React.FC = () => {
       >
         {/* Mobile Swipe Handle */}
         {isMobile && (
-          <div className="flex justify-center pb-1">
+          <div className="sheet-drag-handle flex justify-center pb-1">
             <span className="w-10 h-1 rounded-full bg-dark-outline-variant hover:bg-muted transition-colors" />
           </div>
         )}
 
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-dark-outline-variant/30 pb-3">
+        <div className="sheet-drag-handle flex items-center justify-between border-b border-dark-outline-variant/30 pb-3">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-full bg-accent/20 border border-accent/40 flex items-center justify-center text-accent">
               <Radio size={18} />
@@ -183,7 +190,7 @@ export const WaveSettingsModal: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setWaveSettingsOpen(false)}
+            onClick={handleClose}
             aria-label="Закрыть"
             className="w-8 h-8 rounded-lg bg-dark-surface-container-low border border-dark-outline-variant text-muted hover:text-dark-on-surface flex items-center justify-center active:scale-95 transition-transform"
           >

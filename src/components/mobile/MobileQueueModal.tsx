@@ -25,7 +25,7 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
 
-  const { sheetRef } = useDraggableSheet({
+  const { sheetRef, dismissWithAnimation } = useDraggableSheet({
     onDismiss: onBackToPlayer,
     backdropRef,
     scrollContainerRef,
@@ -45,7 +45,7 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
     <div className="absolute inset-0 z-30 flex items-end justify-center overflow-hidden">
       <div
         ref={backdropRef}
-        onClick={onBackToPlayer}
+        onClick={dismissWithAnimation}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in"
       />
 
@@ -61,7 +61,7 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
               type="button"
               onClick={() => {
                 triggerHaptic('selection');
-                onBackToPlayer();
+                dismissWithAnimation();
               }}
               aria-label="Вернуться к плееру"
               className="py-1 px-gutter-xl focus:outline-none spring-press"
@@ -76,7 +76,7 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
                 type="button"
                 onClick={() => {
                   triggerHaptic('selection');
-                  onBackToPlayer();
+                  dismissWithAnimation();
                 }}
                 className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/[0.1] flex items-center justify-center text-muted hover:text-white spring-press"
               >
@@ -206,7 +206,7 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
               type="button"
               onClick={() => {
                 triggerHaptic('selection');
-                onBackToPlayer();
+                dismissWithAnimation();
               }}
               className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-white/[0.06] border border-white/[0.08] text-white hover:bg-white/[0.1] spring-press"
             >
