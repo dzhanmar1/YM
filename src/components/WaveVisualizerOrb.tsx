@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { audioVisualizer } from '../utils/audioVisualizer';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
-import { getCurrentAccentRgb, subscribeAccentColor } from '../utils/colorExtractor';
+import { getCurrentOrbColors, subscribeAccentColor, type OrbColorSet } from '../utils/colorExtractor';
 import { triggerHaptic } from '../utils/haptics';
 
 export interface WaveVisualizerOrbProps {
@@ -58,45 +58,6 @@ const BAND_RANGES: ReadonlyArray<[number, number]> = [
 
 const PARTICLE_COUNT = 156;
 const HISTORY_LEN = 36;
-
-function rgbToHslFloat(r: number, g: number, b: number): [number, number, number] {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  if (max === min) return [0, 0, l];
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h = 0;
-  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-  else if (max === g) h = (b - r) / d + 2;
-  else h = (r - g) / d + 4;
-  return [h / 6, s, l];
-}
-
-function hslToRgbFloat(h: number, s: number, l: number): RGB {
-  const hn = ((h % 1) + 1) % 1;
-  if (s === 0) return [l, l, l];
-  const hue2rgb = (p: number, q: number, t: number) => {
-    let tt = t;
-    if (tt < 0) tt += 1;
-    if (tt > 1) tt -= 1;
-    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
-    if (tt < 1 / 2) return q;
-    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
-    return p;
-  };
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  return [hue2rgb(p, q, hn + 1 / 3), hue2rgb(p, q, hn), hue2rgb(p, q, hn - 1 / 3)];
-}
-
-function derivePaletteFromRgb(rgb: RGB): AuraPalette {
-  const [h, s, l] = rgbToHslFloat(rgb[0], rgb[1], rgb[2]);
-  const c1 = hslToRgbFloat(h, Math.min(0.95, Math.max(0.65, s)), Math.min(0.64, Math.max(0.5, l)));
-  const c2 = hslToRgbFloat(h + 0.14, Math.min(0.9, Math.max(0.6, s * 0.95)), 0.44);
-  const c3 = hslToRgbFloat(h - 0.1, Math.min(0.95, Math.max(0.65, s)), 0.72);
-  return { c1, c2, c3 };
-}
 
 function blendPalettes(a: AuraPalette, b: AuraPalette, t: number): AuraPalette {
   const mix = (x: number, y: number) => x + (y - x) * t;
@@ -459,32 +420,35 @@ vec3 shadeSphere(vec2 p, float R, out float sphereAlpha) {
   float ferroRidgeMask = smoothstep(0.24, 0.96, normR) * (0.55 + 0.45 * silkBand1);
   float popularRidge = u_shapeWeights.z * ferroCrest * ferroRidgeMask * (0.22 + u_bass * 0.36 + u_mid * 0.34 + u_subBass * 0.22);
 
-  vec3 darkCore = vec3(0.044, 0.055, 0.098);
+  float colLuma = dot(u_col1, vec3(0.299, 0.587, 0.114));
+  float brightDamp = mix(1.0, 0.45, smoothstep(0.62, 0.94, colLuma));
+
+  vec3 darkCore = mix(vec3(0.044, 0.055, 0.098), vec3(0.11, 0.14, 0.22), smoothstep(0.65, 0.95, colLuma));
   vec3 body = mix(darkCore, u_col2 * 0.96, 0.36 + silkBand1 * 0.52);
-  body = mix(body, u_col1 * 1.14, silkBand2 * (0.42 + u_mid * 0.54 + u_subBass * 0.18));
+  body = mix(body, u_col1 * mix(1.14, 0.96, smoothstep(0.68, 0.95, colLuma)), silkBand2 * (0.42 + u_mid * 0.54 + u_subBass * 0.18));
 
   // Inner nucleus vocal-driven bioluminescence & track-switch ignition bloom
   vec3 nucleusColor = mix(u_col3, u_col1, 0.35);
-  body += nucleusColor * nucleusMask * (0.14 + u_vocal * 0.52 + nucleusFilaments * (0.20 + u_vocal * 0.38) + u_switchFlash * 0.48);
+  body += nucleusColor * nucleusMask * (0.14 + u_vocal * 0.52 + nucleusFilaments * (0.20 + u_vocal * 0.38) + u_switchFlash * 0.48) * brightDamp;
 
   float sheen = pow(clamp(silkBand1 * silkBand2, 0.0, 1.0), 1.65);
-  body += u_col3 * (sheen * (0.30 + u_treble * 0.92 + u_mid * 0.38) + prismCaustic);
-  body += mix(u_col1, u_col3, 0.45 + 0.35 * silkBand2) * popularRidge;
+  body += u_col3 * (sheen * (0.30 + u_treble * 0.92 + u_mid * 0.38) + prismCaustic) * brightDamp;
+  body += mix(u_col1, u_col3, 0.45 + 0.35 * silkBand2) * popularRidge * brightDamp;
 
   float fresnel = pow(1.0 - clamp(z, 0.0, 1.0), 2.25);
   vec3 rimColor = mix(u_col1, u_col3, 0.48 + 0.48 * sin(ang - u_coreSpin * 1.15));
   vec3 darkKickRim = mix(u_col1, u_col2, 0.28);
-  body += rimColor * fresnel * (0.78 + u_subBass * 0.68 + u_mid * 0.36 + u_treble * 0.46 + u_drop * 0.24 + u_snare * 0.32);
-  body += darkKickRim * pow(fresnel, 1.55) * u_kick * 0.62;
+  body += rimColor * fresnel * (0.78 + u_subBass * 0.68 + u_mid * 0.36 + u_treble * 0.46 + u_drop * 0.24 + u_snare * 0.32) * mix(1.0, 0.62, smoothstep(0.68, 0.95, colLuma));
+  body += darkKickRim * pow(fresnel, 1.55) * u_kick * 0.62 * brightDamp;
 
   vec3 lightDir = normalize(vec3(-0.45 + tilt.x * 0.9, 0.58 + tilt.y * 0.9, 0.68));
   vec3 perturbedN = normalize(N + vec3(n1, n2, 0.0) * (0.15 + u_playBlend * (u_mid * 0.22 + u_treble * 0.14 + u_subBass * 0.10)));
   float spec = pow(max(dot(perturbedN, lightDir), 0.0), 13.0);
-  body += mix(vec3(0.95, 0.97, 1.0), u_col3, 0.42) * spec * (0.22 + u_treble * 0.52 + u_mid * 0.22 + u_hover * 0.12);
+  body += mix(vec3(0.95, 0.97, 1.0), u_col3, 0.42) * spec * (0.22 + u_treble * 0.52 + u_mid * 0.22 + u_hover * 0.12) * brightDamp;
 
   float heart = exp(-normR * normR * (4.6 - u_subBass * 1.45));
   vec3 heartCol = mix(u_col1, u_col3, 0.22 + u_subBass * 0.18);
-  body += heartCol * heart * (0.09 + u_subBass * 0.44 + u_drop * 0.18 + u_kick * 0.16);
+  body += heartCol * heart * (0.09 + u_subBass * 0.44 + u_drop * 0.18 + u_kick * 0.16) * brightDamp;
 
   return body;
 }
@@ -736,7 +700,8 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 function resolveTargetPalette(
   waveSettings?: { mood?: string; activity?: string } | null,
   dynamicAccentEnabled = true,
-  accentRgb: RGB = [1.0, 59 / 255, 92 / 255]
+  orbColors: OrbColorSet = getCurrentOrbColors(),
+  hasTrackCover = false
 ): AuraPalette {
   const key =
     (waveSettings?.activity && PALETTES[waveSettings.activity] ? waveSettings.activity : null) ??
@@ -746,9 +711,11 @@ function resolveTargetPalette(
   const moodPalette = key ? PALETTES[key] : PALETTES.active;
   if (!dynamicAccentEnabled) return moodPalette;
 
-  const coverPalette = derivePaletteFromRgb(accentRgb);
-  if (!key) return coverPalette;
-  return blendPalettes(moodPalette, coverPalette, 0.45);
+  if (key && hasTrackCover) {
+    return blendPalettes(orbColors, moodPalette, 0.18);
+  }
+  if (hasTrackCover) return orbColors;
+  return key ? moodPalette : orbColors;
 }
 
 function resolveTargetShape(waveSettings?: { character?: string } | null): ShapeWeights {
@@ -804,6 +771,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
 
   const waveSettings = usePlayerStore((s) => s.waveSettings);
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id);
+  const hasTrackCover = usePlayerStore((s) => Boolean(s.currentTrack?.cover_uri));
   const storeIsPlaying = usePlayerStore((s) => s.isPlaying);
   const nowPlayingOpen = useWindowStore((s) => s.nowPlayingOpen);
   const zenStageOpen = useWindowStore((s) => s.zenStageOpen);
@@ -814,10 +782,11 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   const nowPlayingOpenRef = useRef<boolean>(nowPlayingOpen);
   const zenStageOpenRef = useRef<boolean>(zenStageOpen);
   const dynamicAccentRef = useRef<boolean>(dynamicAccentEnabled);
+  const hasTrackCoverRef = useRef<boolean>(hasTrackCover);
   const waveSettingsRef = useRef(waveSettings);
   const resumeLoopRef = useRef<(() => void) | null>(null);
   const targetPaletteRef = useRef<AuraPalette>(
-    resolveTargetPalette(waveSettings, dynamicAccentEnabled, getCurrentAccentRgb())
+    resolveTargetPalette(waveSettings, dynamicAccentEnabled, getCurrentOrbColors(), hasTrackCover)
   );
   const targetShapeRef = useRef<ShapeWeights>(resolveTargetShape(waveSettings));
 
@@ -843,12 +812,14 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   useEffect(() => {
     waveSettingsRef.current = waveSettings;
     dynamicAccentRef.current = dynamicAccentEnabled;
+    hasTrackCoverRef.current = hasTrackCover;
     targetPaletteRef.current = resolveTargetPalette(
       waveSettings,
       dynamicAccentEnabled,
-      getCurrentAccentRgb()
+      getCurrentOrbColors(),
+      hasTrackCover
     );
-  }, [waveSettings, waveSettings?.mood, waveSettings?.activity, dynamicAccentEnabled]);
+  }, [waveSettings, waveSettings?.mood, waveSettings?.activity, dynamicAccentEnabled, hasTrackCover]);
 
   useEffect(() => {
     targetShapeRef.current = resolveTargetShape(waveSettings);
@@ -859,7 +830,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       targetPaletteRef.current = resolveTargetPalette(
         waveSettingsRef.current,
         dynamicAccentRef.current,
-        palette.normalizedRgb
+        palette.orbColors,
+        hasTrackCoverRef.current
       );
     });
   }, []);

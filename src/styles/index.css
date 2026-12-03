@@ -276,15 +276,212 @@ input, textarea {
   outline-offset: 2px;
 }
 
-/* Living Acoustic Glass Design Utilities (v0.3.0 / optimized v0.4.1) */
-.glass-surface {
-  background: rgba(21, 24, 34, 0.86);
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 18px 44px -14px rgba(0, 0, 0, 0.72);
+/* Living Acoustic Glass Design Utilities (v0.4.2 Liquid Specular Rim System) */
+@layer components {
+  .glass-surface {
+    position: relative;
+    background:
+      linear-gradient(
+        165deg,
+        rgba(255, 255, 255, 0.085) 0%,
+        rgba(21, 24, 34, 0.84) 32%,
+        rgba(15, 18, 28, 0.92) 100%
+      );
+    backdrop-filter: blur(15px) saturate(155%);
+    -webkit-backdrop-filter: blur(15px) saturate(155%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.26),
+      inset 0 -1px 0.5px rgba(var(--accent-rgb), 0.28),
+      0 18px 44px -14px rgba(0, 0, 0, 0.78),
+      0 0 28px -10px rgba(var(--accent-rgb), 0.36);
+  }
+  .glass-surface::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.52) 0%,
+      rgba(var(--accent-rgb), 0.78) 28%,
+      rgba(255, 255, 255, 0.10) 56%,
+      rgba(var(--accent-rgb), 0.46) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  /* High-FPS Desktop & PWA Studio Panel (Zero backdrop-filter readback stall + crisp Liquid Glass edge) */
+  .glass-panel {
+    position: relative;
+    background:
+      radial-gradient(ellipse 85% 65% at 12% 0%, rgba(var(--accent-rgb), 0.16) 0%, transparent 56%),
+      linear-gradient(
+        160deg,
+        rgba(255, 255, 255, 0.065) 0%,
+        rgba(20, 24, 35, 0.92) 42%,
+        rgba(14, 17, 26, 0.97) 100%
+      );
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
+      inset 0 -1px 0.5px rgba(var(--accent-rgb), 0.25),
+      0 20px 48px -16px rgba(0, 0, 0, 0.8),
+      0 0 34px -14px rgba(var(--accent-rgb), 0.34);
+  }
+  .glass-panel::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.48) 0%,
+      rgba(var(--accent-rgb), 0.74) 26%,
+      rgba(255, 255, 255, 0.09) 55%,
+      rgba(var(--accent-rgb), 0.42) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  /* Tactile Liquid-Glass Pill & Action Button */
+  .glass-btn {
+    position: relative;
+    background: linear-gradient(
+      160deg,
+      rgba(255, 255, 255, 0.11) 0%,
+      rgba(255, 255, 255, 0.04) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.30),
+      inset 0 -1px 0 rgba(var(--accent-rgb), 0.28),
+      0 6px 18px -8px rgba(0, 0, 0, 0.65);
+  }
+  .glass-btn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.50) 0%,
+      rgba(var(--accent-rgb), 0.68) 38%,
+      rgba(255, 255, 255, 0.08) 72%,
+      rgba(var(--accent-rgb), 0.40) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    opacity: 0.85;
+    transition: opacity 0.2s ease;
+  }
+  .glass-btn:hover {
+    background: linear-gradient(
+      160deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(var(--accent-rgb), 0.14) 100%
+    );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.42),
+      inset 0 -1px 0 rgba(var(--accent-rgb), 0.48),
+      0 8px 22px -6px rgba(var(--accent-rgb), 0.50);
+  }
+  .glass-btn:hover::before {
+    opacity: 1;
+  }
+
+  .glass-chip {
+    position: relative;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 0 -1px 0 rgba(var(--accent-rgb), 0.22);
+  }
+
+  .ym-card {
+    position: relative;
+    background: linear-gradient(
+      165deg,
+      rgba(255, 255, 255, 0.05) 0%,
+      rgba(24, 27, 36, 0.82) 38%,
+      rgba(17, 20, 29, 0.90) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -1px 0 rgba(var(--accent-rgb), 0.14),
+      0 12px 28px -12px rgba(0, 0, 0, 0.62);
+    transition:
+      transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      background 0.2s ease,
+      border-color 0.2s ease,
+      box-shadow 0.28s ease;
+  }
+  .ym-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.26) 0%,
+      rgba(var(--accent-rgb), 0.36) 36%,
+      rgba(255, 255, 255, 0.06) 72%,
+      rgba(var(--accent-rgb), 0.20) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    transition: opacity 0.25s ease, background 0.25s ease;
+  }
+  .ym-card:hover {
+    transform: translateY(-3px);
+    background: linear-gradient(
+      165deg,
+      rgba(255, 255, 255, 0.09) 0%,
+      rgba(30, 34, 46, 0.92) 45%,
+      rgba(21, 24, 34, 0.96) 100%
+    );
+    border-color: rgba(var(--dynamic-accent-rgb), 0.42);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.32),
+      inset 0 -1px 0 rgba(var(--accent-rgb), 0.40),
+      0 18px 36px -14px rgba(0, 0, 0, 0.78),
+      0 10px 28px -12px rgba(var(--dynamic-accent-rgb), 0.36);
+  }
+  .ym-card:hover::before {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.52) 0%,
+      rgba(var(--accent-rgb), 0.82) 34%,
+      rgba(255, 255, 255, 0.14) 68%,
+      rgba(var(--accent-rgb), 0.55) 100%
+    );
+  }
+  .ym-card:active {
+    transform: scale(0.975);
+  }
 }
 
 .spring-press {
@@ -297,31 +494,6 @@ input, textarea {
 }
 .spring-press:active {
   transform: scale(0.95);
-}
-
-.ym-card {
-  background: rgba(24, 27, 36, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.04),
-    0 10px 26px -12px rgba(0, 0, 0, 0.55);
-  transition:
-    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    box-shadow 0.28s ease;
-}
-.ym-card:hover {
-  transform: translateY(-3px);
-  background: rgba(30, 34, 46, 0.88);
-  border-color: rgba(var(--dynamic-accent-rgb), 0.32);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 18px 36px -14px rgba(0, 0, 0, 0.75),
-    0 10px 28px -14px rgba(var(--dynamic-accent-rgb), 0.25);
-}
-.ym-card:active {
-  transform: scale(0.975);
 }
 
 .ym-page-container {

@@ -138,7 +138,7 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       onMouseDown={handleTitleBarMouseDown}
-      className="h-12 shrink-0 flex items-center justify-between pl-3.5 pr-0 bg-[#10131C]/96 border-b border-white/[0.06] select-none z-50"
+      className="h-12 shrink-0 flex items-center justify-between pl-3.5 pr-0 bg-[#10131C]/96 border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(var(--accent-rgb),0.2)] select-none z-50"
     >
       {/* LEFT: Brand Mark + History Navigation */}
       <div data-tauri-drag-region className="flex items-center gap-3">
@@ -149,10 +149,10 @@ export function TitleBar({
           title="На Главную"
         >
           <div
-            className="w-7 h-7 rounded-lg text-white flex items-center justify-center font-black text-[12px] tracking-tight shadow-md transition-colors"
+            className="w-7 h-7 rounded-lg text-white flex items-center justify-center font-black text-[12px] tracking-tight shadow-md transition-colors border border-white/25"
             style={{
               backgroundColor: 'var(--dynamic-accent)',
-              boxShadow: '0 4px 14px -2px rgba(var(--dynamic-accent-rgb), 0.5)',
+              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 4px 14px -2px rgba(var(--dynamic-accent-rgb), 0.55)',
             }}
           >
             YM
@@ -165,7 +165,7 @@ export function TitleBar({
             disabled={!canGoBack}
             onClick={() => goBack()}
             title="Назад (Alt+←)"
-            className="w-7 h-7 rounded-lg border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.08] disabled:opacity-35 flex items-center justify-center text-dark-on-surface spring-press cursor-pointer disabled:cursor-default"
+            className="glass-btn w-7 h-7 rounded-lg disabled:opacity-35 flex items-center justify-center text-dark-on-surface spring-press cursor-pointer disabled:cursor-default"
           >
             <ChevronLeft size={15} />
           </button>
@@ -174,7 +174,7 @@ export function TitleBar({
             disabled={!canGoForward}
             onClick={() => goForward()}
             title="Вперёд (Alt+→)"
-            className="w-7 h-7 rounded-lg border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.08] disabled:opacity-35 flex items-center justify-center text-dark-on-surface spring-press cursor-pointer disabled:cursor-default"
+            className="glass-btn w-7 h-7 rounded-lg disabled:opacity-35 flex items-center justify-center text-dark-on-surface spring-press cursor-pointer disabled:cursor-default"
           >
             <ChevronRight size={15} />
           </button>
@@ -184,10 +184,10 @@ export function TitleBar({
       {/* CENTER: Unified Global Search */}
       <div data-tauri-drag-region className="flex-1 max-w-md mx-5 flex items-center">
         <div
-          className={`w-full h-8 rounded-full flex items-center px-3 gap-2 border transition-all ${
+          className={`glass-chip w-full h-8 rounded-full flex items-center px-3 gap-2 transition-all ${
             searchFocused
-              ? 'bg-white/[0.09] border-white/25 shadow-[0_0_0_3px_rgba(var(--dynamic-accent-rgb),0.14)]'
-              : 'bg-white/[0.045] border-white/[0.08] hover:bg-white/[0.07]'
+              ? 'bg-white/[0.09] border-white/25 shadow-[0_0_0_3px_rgba(var(--dynamic-accent-rgb),0.18)]'
+              : 'bg-white/[0.045] hover:bg-white/[0.07]'
           }`}
         >
           <Search size={14} className="text-muted shrink-0" />
@@ -250,7 +250,7 @@ export function TitleBar({
             <button
               type="button"
               onClick={handleShowMini}
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.07] spring-press cursor-pointer"
+              className="glass-btn w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-white spring-press cursor-pointer"
               title="Мини-плеер поверх окон"
             >
               <Minimize2 size={14} />
@@ -260,7 +260,7 @@ export function TitleBar({
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="relative w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.07] spring-press cursor-pointer"
+            className="glass-btn relative w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-white spring-press cursor-pointer"
             title={updateAvailable ? 'Доступно обновление — Настройки' : 'Настройки'}
           >
             <Settings size={14} />

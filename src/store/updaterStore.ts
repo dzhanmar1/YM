@@ -96,7 +96,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   },
 
   markVersionSeen: () => {
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.2';
     try {
       localStorage.setItem('ym_last_seen_version', currentVersion);
     } catch {}
@@ -111,7 +111,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'checking', error: null });
     }
 
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.2';
 
     try {
       const reg = window.__YM_SW_REG__ || (await navigator.serviceWorker?.getRegistration?.());
@@ -187,7 +187,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'checking', error: null });
     }
 
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.2';
 
     try {
       const { check } = await import('@tauri-apps/plugin-updater');

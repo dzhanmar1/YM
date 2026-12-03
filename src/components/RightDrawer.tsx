@@ -101,7 +101,7 @@ export function RightDrawer() {
               padding: '5px 11px',
               borderRadius: 6,
               border: 'none',
-              backgroundColor: sideDrawer === 'lyrics' ? '#FF3B5C' : 'transparent',
+              backgroundColor: sideDrawer === 'lyrics' ? 'var(--accent)' : 'transparent',
               color: sideDrawer === 'lyrics' ? '#ffffff' : '#9EA3B8',
               fontSize: 12,
               fontWeight: sideDrawer === 'lyrics' ? 700 : 500,
@@ -122,7 +122,7 @@ export function RightDrawer() {
               padding: '5px 11px',
               borderRadius: 6,
               border: 'none',
-              backgroundColor: sideDrawer === 'queue' ? '#FF3B5C' : 'transparent',
+              backgroundColor: sideDrawer === 'queue' ? 'var(--accent)' : 'transparent',
               color: sideDrawer === 'queue' ? '#ffffff' : '#9EA3B8',
               fontSize: 12,
               fontWeight: sideDrawer === 'queue' ? 700 : 500,
@@ -144,7 +144,7 @@ export function RightDrawer() {
               padding: '5px 11px',
               borderRadius: 6,
               border: 'none',
-              backgroundColor: sideDrawer === 'history' ? '#FF3B5C' : 'transparent',
+              backgroundColor: sideDrawer === 'history' ? 'var(--accent)' : 'transparent',
               color: sideDrawer === 'history' ? '#ffffff' : '#9EA3B8',
               fontSize: 12,
               fontWeight: sideDrawer === 'history' ? 700 : 500,
@@ -219,7 +219,7 @@ export function RightDrawer() {
                       transition: 'all 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
                       padding: '6px 10px',
                       borderRadius: 8,
-                      backgroundColor: isActive ? 'rgba(255, 59, 92, 0.18)' : 'transparent',
+                      backgroundColor: isActive ? 'rgba(var(--accent-rgb), 0.20)' : 'transparent',
                     }}
                     onMouseEnter={(e) => {
                       if (!isActive) e.currentTarget.style.color = '#ffffff';

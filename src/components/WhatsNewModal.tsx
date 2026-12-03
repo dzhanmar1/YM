@@ -109,7 +109,7 @@ export function WhatsNewModal() {
 
   const [historyExpanded, setHistoryExpanded] = useState(false);
 
-  const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
+  const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.2';
   const isInstalling = status === 'downloading' || status === 'ready';
 
   useEffect(() => {

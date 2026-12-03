@@ -19,7 +19,7 @@ const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
 const BUILD_STARTED_AT = new Date().toISOString();
 
-let APP_VERSION = '0.4.1';
+let APP_VERSION = '0.4.2';
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
   if (pkgJson?.version) APP_VERSION = String(pkgJson.version);

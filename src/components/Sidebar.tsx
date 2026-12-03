@@ -95,7 +95,7 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
   return (
     <aside
       aria-label="Боковая панель навигации"
-      className={`h-full shrink-0 flex flex-col border-r border-white/[0.06] bg-[#12151F]/96 transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] select-none z-20 ${
+      className={`h-full shrink-0 flex flex-col border-r border-white/[0.08] shadow-[inset_-1px_0_0_rgba(var(--accent-rgb),0.14)] bg-[#12151F]/96 transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] select-none z-20 ${
         collapsed ? 'w-[74px]' : 'w-[228px]'
       }`}
     >
@@ -113,14 +113,17 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
                 collapsed ? 'justify-center px-0' : ''
               } ${
                 item.active
-                  ? 'bg-white/[0.09] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                  : 'text-dark-on-surface-variant hover:text-white hover:bg-white/[0.04]'
+                  ? 'glass-chip bg-white/[0.09] text-white'
+                  : 'text-dark-on-surface-variant hover:text-white hover:bg-white/[0.05]'
               }`}
             >
               {item.active && (
                 <span
                   className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full transition-all"
-                  style={{ backgroundColor: 'var(--dynamic-accent)' }}
+                  style={{
+                    backgroundColor: 'var(--dynamic-accent)',
+                    boxShadow: '0 0 10px rgba(var(--accent-rgb), 0.8)',
+                  }}
                 />
               )}
               <Icon
@@ -140,7 +143,7 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
           type="button"
           onClick={() => setYearRecapOpen(true)}
           title={collapsed ? 'Итоги 2026' : undefined}
-          className={`w-full flex items-center gap-2.5 rounded-xl py-2.5 border border-accent/35 bg-gradient-to-r from-accent/20 via-violet-500/15 to-transparent hover:border-accent/65 text-white spring-press cursor-pointer ${
+          className={`glass-btn w-full flex items-center gap-2.5 rounded-xl py-2.5 bg-gradient-to-r from-accent/25 via-violet-500/15 to-transparent text-white spring-press cursor-pointer ${
             collapsed ? 'justify-center px-0' : 'px-3'
           }`}
         >

@@ -97,7 +97,7 @@ export function WeeklyStatsCard({ compact = false }: { compact?: boolean }) {
 
   return (
     <section
-      className={`bg-[#151822]/92 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_12px_30px_-14px_rgba(0,0,0,0.65)] rounded-2xl border border-white/[0.08] ${
+      className={`glass-panel rounded-2xl ${
         compact ? 'p-4' : 'p-5'
       } flex flex-col gap-3.5`}
     >
@@ -115,7 +115,7 @@ export function WeeklyStatsCard({ compact = false }: { compact?: boolean }) {
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-stretch">
         {/* Metrics */}
-        <div className="rounded-xl bg-white/[0.04] border border-white/[0.06] p-3 flex items-center justify-between gap-3">
+        <div className="glass-chip rounded-xl bg-white/[0.04] p-3 flex items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] text-muted">
               <Clock size={12} className="text-accent" />
@@ -143,7 +143,7 @@ export function WeeklyStatsCard({ compact = false }: { compact?: boolean }) {
         </div>
 
         {/* 7-Day Activity Bar Chart */}
-        <div className="rounded-xl bg-white/[0.04] border border-white/[0.06] p-3 flex flex-col justify-between gap-2">
+        <div className="glass-chip rounded-xl bg-white/[0.04] p-3 flex flex-col justify-between gap-2">
           <div className="text-[11px] text-muted">Ритм по дням</div>
           <div className="flex items-end justify-between gap-1.5 h-10">
             {stats.dayCounts.map((cnt, idx) => {
@@ -171,7 +171,7 @@ export function WeeklyStatsCard({ compact = false }: { compact?: boolean }) {
           <button
             type="button"
             onClick={handlePlayTop}
-            className="rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] p-3 flex items-center gap-3 text-left spring-press cursor-pointer group"
+            className="glass-btn rounded-xl p-3 flex items-center gap-3 text-left spring-press cursor-pointer group"
           >
             <div className="w-11 h-11 rounded-lg overflow-hidden bg-dark-surface-container shrink-0 relative border border-white/10">
               {stats.topTrack.cover_uri ? (

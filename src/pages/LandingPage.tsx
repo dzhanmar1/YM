@@ -227,7 +227,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
       {/* Row 1: Character Segmented Capsule */}
       <div className={compact ? 'w-full overflow-x-auto no-scrollbar py-0.5' : ''}>
         <div
-          className="inline-flex items-center p-1 rounded-2xl bg-white/[0.04] border border-white/[0.08] gap-1"
+          className="glass-chip inline-flex items-center p-1 rounded-2xl bg-white/[0.04] gap-1"
           role="group"
           aria-label="Характер Волны"
         >
@@ -242,8 +242,8 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 onClick={() => handleToggleCharacter(chip.id)}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold spring-press cursor-pointer shrink-0 ${
                   active
-                    ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
-                    : 'text-dark-on-surface-variant hover:text-white hover:bg-white/[0.04]'
+                    ? 'glass-btn bg-white/[0.14] text-white'
+                    : 'text-dark-on-surface-variant hover:text-white hover:bg-white/[0.05]'
                 }`}
               >
                 <Icon
@@ -293,12 +293,12 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 type="button"
                 aria-pressed={active}
                 onClick={() => handleToggleMood(chip)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border spring-press cursor-pointer shrink-0"
+                className="glass-chip inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold spring-press cursor-pointer shrink-0"
                 style={{
                   backgroundColor: active ? `${chip.color}28` : 'rgba(255, 255, 255, 0.04)',
-                  borderColor: active ? `${chip.color}90` : 'rgba(255, 255, 255, 0.08)',
+                  borderColor: active ? `${chip.color}90` : undefined,
                   color: active ? '#ffffff' : '#A9ABB7',
-                  boxShadow: active ? `0 6px 18px -6px ${chip.color}85` : 'none',
+                  boxShadow: active ? `inset 0 1px 0 rgba(255,255,255,0.28), 0 6px 18px -6px ${chip.color}85` : undefined,
                 }}
               >
                 <span
@@ -326,7 +326,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
     return (
       <div className="h-full w-full flex flex-col relative pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar">
         {/* Minimal Clean Top Bar (No duplicate Wave icon!) */}
-        <header className="sticky top-0 z-20 bg-[#10131C]/82 backdrop-blur-xl px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-sm border-b border-white/[0.06] shrink-0">
+        <header className="sticky top-0 z-20 bg-[#10131C]/82 backdrop-blur-xl px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-sm border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(var(--accent-rgb),0.18)] shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -335,7 +335,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               else openSearch();
             }}
             aria-label="Быстрый поиск музыки"
-            className="flex-1 flex items-center gap-gutter-sm px-4 py-2.5 rounded-full bg-white/[0.05] border border-white/[0.09] text-muted hover:text-white spring-press"
+            className="glass-btn flex-1 flex items-center gap-gutter-sm px-4 py-2.5 rounded-full text-muted hover:text-white spring-press"
           >
             <Search size={15} />
             <span className="font-body text-body-sm truncate">Треки, артисты, плейлисты</span>
@@ -349,7 +349,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             }}
             aria-label="Настройки приложения"
             title="Настройки"
-            className="w-10 h-10 rounded-full bg-white/[0.05] border border-white/[0.09] flex items-center justify-center text-dark-on-surface spring-press shrink-0"
+            className="glass-btn w-10 h-10 rounded-full flex items-center justify-center text-dark-on-surface spring-press shrink-0"
           >
             <Settings size={16} />
           </button>
@@ -394,7 +394,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 setZenStageOpen(true);
               }}
               aria-label="Открыть Живое ядро на весь экран"
-              className="absolute right-0 top-1 z-10 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] font-semibold text-white/80 hover:text-white spring-press"
+              className="glass-btn absolute right-0 top-1 z-10 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-semibold text-white/85 hover:text-white spring-press"
             >
               <Maximize2 size={12} className="text-accent" />
               <span>Zen</span>
@@ -732,7 +732,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 <button
                   type="button"
                   onClick={() => setViewMode('overview')}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-white spring-press cursor-pointer"
+                  className="glass-btn inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold text-white spring-press cursor-pointer"
                 >
                   <ArrowLeft size={15} />
                   <span>На Главную</span>
@@ -772,13 +772,13 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
         ) : (
           <div className="space-y-9">
             {/* HERO: Моя Волна (Glass Stage + Living Console) */}
-            <section className="bg-[#151822]/92 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_18px_44px_-14px_rgba(0,0,0,0.72)] rounded-3xl p-6 lg:p-8 flex flex-col md:flex-row items-center justify-between gap-6 lg:gap-10 relative overflow-hidden">
+            <section className="glass-panel rounded-3xl p-6 lg:p-8 flex flex-col md:flex-row items-center justify-between gap-6 lg:gap-10 relative overflow-hidden">
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0"
                 style={{
                   background:
-                    'radial-gradient(circle at 12% 18%, rgba(var(--dynamic-accent-rgb), 0.2) 0%, transparent 58%)',
+                    'radial-gradient(circle at 12% 18%, rgba(var(--dynamic-accent-rgb), 0.22) 0%, transparent 58%)',
                 }}
               />
 
@@ -787,10 +787,10 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                   <button
                     type="button"
                     onClick={handleWaveMainToggle}
-                    className="w-13 h-13 w-[52px] h-[52px] rounded-full text-white flex items-center justify-center spring-press cursor-pointer shrink-0"
+                    className="w-[52px] h-[52px] rounded-full text-white flex items-center justify-center spring-press cursor-pointer shrink-0 border border-white/25"
                     style={{
                       backgroundColor: 'var(--dynamic-accent)',
-                      boxShadow: '0 8px 26px rgba(var(--dynamic-accent-rgb), 0.45)',
+                      boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 8px 26px rgba(var(--dynamic-accent-rgb), 0.45)',
                     }}
                     aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
                   >
@@ -802,7 +802,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                         Моя Волна
                       </h1>
                       {waveMode && isPlaying && (
-                        <span className="inline-flex items-center gap-2 text-[11px] font-bold bg-white/10 border border-white/15 text-white px-2.5 py-0.5 rounded-full">
+                        <span className="glass-chip inline-flex items-center gap-2 text-[11px] font-bold bg-white/10 text-white px-2.5 py-0.5 rounded-full">
                           <span className="eq-bars">
                             <span />
                             <span />
@@ -827,7 +827,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                   type="button"
                   onClick={() => setZenStageOpen(true)}
                   title="Открыть Живое ядро на весь экран"
-                  className="absolute -top-1 -right-1 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[11px] font-semibold text-white/80 hover:text-white spring-press cursor-pointer"
+                  className="glass-btn absolute -top-1 -right-1 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white/85 hover:text-white spring-press cursor-pointer"
                 >
                   <Maximize2 size={11} className="text-accent" />
                   <span>Zen</span>
@@ -842,14 +842,14 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             {/* Year Recap Banner */}
             <section
               onClick={() => setYearRecapOpen(true)}
-              className="rounded-2xl p-5 border border-white/[0.12] flex flex-wrap items-center justify-between gap-4 cursor-pointer hover:border-accent/60 spring-press shadow-xl"
+              className="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 cursor-pointer hover:border-accent/60 spring-press"
               style={{
                 background:
-                  'linear-gradient(135deg, rgba(var(--accent-rgb), 0.2), rgba(124, 58, 237, 0.16) 50%, rgba(24, 27, 36, 0.88))',
+                  'linear-gradient(135deg, rgba(var(--accent-rgb), 0.22), rgba(124, 58, 237, 0.16) 50%, rgba(20, 24, 35, 0.94))',
               }}
             >
               <div className="flex items-center gap-4 min-w-0">
-                <div className="w-12 h-12 rounded-2xl bg-accent text-white flex items-center justify-center shrink-0 shadow-lg shadow-accent/30">
+                <div className="w-12 h-12 rounded-2xl bg-accent text-white flex items-center justify-center shrink-0 shadow-lg shadow-accent/30 border border-white/25">
                   <Sparkles size={22} />
                 </div>
                 <div className="min-w-0">
@@ -871,13 +871,13 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                   <button
                     type="button"
                     onClick={(e) => handleQuickPlayPlaylist(e, yearRecapPlaylist)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-semibold text-white spring-press cursor-pointer"
+                    className="glass-btn inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold text-white spring-press cursor-pointer"
                   >
                     <Play size={14} fill="currentColor" />
                     <span>{yearRecapPlaylist.title}</span>
                   </button>
                 )}
-                <span className="px-5 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold shadow-md shadow-accent/25">
+                <span className="px-5 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold shadow-md shadow-accent/25 border border-white/20">
                   Смотреть итоги
                 </span>
               </div>

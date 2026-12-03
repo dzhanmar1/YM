@@ -349,7 +349,7 @@ export function PlayerBar() {
           <button
             type="button"
             onClick={() => setZenStageOpen(true)}
-            className="w-8 h-8 rounded-xl flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.06] spring-press cursor-pointer shrink-0"
+            className="glass-btn w-8 h-8 rounded-xl flex items-center justify-center text-muted hover:text-white spring-press cursor-pointer shrink-0"
             title="Живое ядро (полноэкранный Zen-режим)"
           >
             <Maximize2 size={14} />
@@ -358,10 +358,10 @@ export function PlayerBar() {
           <button
             type="button"
             onClick={() => setEqOpen(true)}
-            className={`w-8 h-8 rounded-xl flex items-center justify-center spring-press cursor-pointer shrink-0 ${
+            className={`glass-btn w-8 h-8 rounded-xl flex items-center justify-center spring-press cursor-pointer shrink-0 ${
               eqEnabled
-                ? 'bg-accent/15 text-accent border border-accent/35'
-                : 'text-muted hover:text-white hover:bg-white/[0.06]'
+                ? 'bg-accent/20 text-accent'
+                : 'text-muted hover:text-white'
             }`}
             title="Эквалайзер"
           >
@@ -371,10 +371,10 @@ export function PlayerBar() {
           <button
             type="button"
             onClick={() => setSideDrawer(sideDrawer === 'lyrics' ? null : 'lyrics')}
-            className={`h-8 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold spring-press cursor-pointer shrink-0 ${
+            className={`glass-btn h-8 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold spring-press cursor-pointer shrink-0 ${
               sideDrawer === 'lyrics'
-                ? 'bg-white/[0.14] text-white'
-                : 'text-muted hover:text-white hover:bg-white/[0.06]'
+                ? 'bg-white/[0.16] text-white'
+                : 'text-muted hover:text-white'
             }`}
             title="Текст песни"
           >
@@ -385,10 +385,10 @@ export function PlayerBar() {
           <button
             type="button"
             onClick={() => setSideDrawer(sideDrawer === 'queue' ? null : 'queue')}
-            className={`h-8 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold spring-press cursor-pointer shrink-0 ${
+            className={`glass-btn h-8 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold spring-press cursor-pointer shrink-0 ${
               sideDrawer === 'queue'
-                ? 'bg-white/[0.14] text-white'
-                : 'text-muted hover:text-white hover:bg-white/[0.06]'
+                ? 'bg-white/[0.16] text-white'
+                : 'text-muted hover:text-white'
             }`}
             title="Очередь воспроизведения"
           >
