@@ -14,7 +14,7 @@ interface WindowState {
   waveSettingsOpen: boolean;
   studioPlayerOpen: boolean;
   nowPlayingOpen: boolean;
-  sideDrawer: 'lyrics' | 'queue' | null;
+  sideDrawer: 'lyrics' | 'queue' | 'history' | null;
   settingsOpen: boolean;
   closeToTray: boolean;
   redWatchEnabled: boolean;
@@ -28,7 +28,7 @@ interface WindowState {
   setWaveSettingsOpen: (open: boolean) => void;
   setStudioPlayerOpen: (open: boolean) => void;
   setNowPlayingOpen: (open: boolean) => void;
-  setSideDrawer: (drawer: 'lyrics' | 'queue' | null) => void;
+  setSideDrawer: (drawer: 'lyrics' | 'queue' | 'history' | null) => void;
   setSettingsOpen: (open: boolean) => void;
   setCloseToTray: (closeToTray: boolean) => void;
   setRedWatchEnabled: (enabled: boolean) => void;

@@ -1,8 +1,11 @@
 import { create } from 'zustand';
 import * as api from '../api';
-import type { RepeatMode, TrackItem } from '../types';
+import type { RepeatMode, StreamInfo, TrackItem } from '../types';
 import { useLyricsStore } from './lyricsStore';
 import { savePlayerState, loadPlayerState } from './playerPersistence';
+import { playUrlSync } from '../utils/audioBridge';
+
+let latestPlayRequestId = 0;
 
 interface PlayerState {
   currentTrack: TrackItem | null;
@@ -25,16 +28,29 @@ interface PlayerState {
   waveModeId: string;
   waveBatchId: string;
 
-  // Liked tracks set for instant O(1) state lookup
+  // Playback source & real stream metadata
+  playbackSource: string;
+  streamMeta: StreamInfo | null;
+  preResolvedUrls: Record<string, string>;
+
+  // Liked tracks & albums set for instant O(1) state lookup
   likedIds: Set<string>;
+  likedAlbumIds: Set<string>;
 
   // Playback history
   history: TrackItem[];
   clearHistory: () => void;
 
   // Actions
-  playTrack: (track: TrackItem, queue?: TrackItem[], index?: number, isWavePlay?: boolean) => Promise<void>;
-  setQueue: (queue: TrackItem[], index?: number) => void;
+  playTrack: (
+    track: TrackItem,
+    queue?: TrackItem[],
+    index?: number,
+    isWavePlay?: boolean,
+    sourceName?: string
+  ) => Promise<void>;
+  setQueue: (queue: TrackItem[], index?: number, sourceName?: string) => void;
+  warmNeighborTracks: () => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   removeFromQueue: (index: number) => void;
   addToQueue: (track: TrackItem) => void;
@@ -67,6 +83,9 @@ interface PlayerState {
   setLikedIds: (ids: string[]) => void;
   toggleLike: (track: TrackItem) => Promise<void>;
   isLiked: (trackId: string) => boolean;
+  loadLikedAlbums: () => Promise<void>;
+  toggleAlbumLike: (albumId: string) => Promise<void>;
+  isAlbumLiked: (albumId: string) => boolean;
 }
 
 const initialSession = loadPlayerState();
@@ -91,7 +110,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   waveModeId: '',
   waveSettings: null,
   waveBatchId: '',
+  playbackSource: initialSession?.playbackSource || 'Моя волна',
+  streamMeta: null,
+  preResolvedUrls: {},
   likedIds: new Set(),
+  likedAlbumIds: new Set(),
   history: initialSession?.history ?? [],
   clearHistory: () => {
     set({ history: [] });
@@ -102,98 +125,165 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ waveStationId: stationId, waveBatchId: batchId, waveModeId: modeId || 'default', waveMode: true });
   },
 
-  playTrack: async (track: TrackItem, newQueue?: TrackItem[], index = 0, isWavePlay = false) => {
-    const streamUrl = await api.getStreamUrl(track.id);
+  warmNeighborTracks: () => {
+    const { queue, queueIndex, preResolvedUrls } = get();
+    const candidates: TrackItem[] = [];
+    if (queue[queueIndex + 1]) candidates.push(queue[queueIndex + 1]);
+    if (queue[queueIndex - 1]) candidates.push(queue[queueIndex - 1]);
 
-    // Track in history
+    for (const track of candidates) {
+      if (!track?.id || preResolvedUrls[track.id]) continue;
+      const syncWebUrl = api.getPreResolvedWebStreamUrl(track.id);
+      if (syncWebUrl) {
+        set((s) => {
+          const entries = Object.entries(s.preResolvedUrls).slice(-18);
+          return { preResolvedUrls: { ...Object.fromEntries(entries), [track.id]: syncWebUrl } };
+        });
+        // Warm /api/stream-info cache silently on server so next track starts without network wait
+        api.getStreamInfo(track.id).catch(() => {});
+      } else {
+        api
+          .getStreamUrl(track.id)
+          .then((resolvedUrl) => {
+            set((s) => {
+              const entries = Object.entries(s.preResolvedUrls).slice(-18);
+              return { preResolvedUrls: { ...Object.fromEntries(entries), [track.id]: resolvedUrl } };
+            });
+          })
+          .catch(() => {});
+      }
+    }
+  },
+
+  playTrack: async (
+    track: TrackItem,
+    newQueue?: TrackItem[],
+    index = 0,
+    isWavePlay = false,
+    sourceName?: string
+  ) => {
+    const reqId = ++latestPlayRequestId;
+    const preUrl = get().preResolvedUrls[track.id] || api.getPreResolvedWebStreamUrl(track.id);
+
+    // Trigger <audio> play synchronously inside gesture/MediaSession handler before any await (vital for iOS Lock Screen)
+    if (preUrl) {
+      playUrlSync(preUrl);
+    }
+
+    const nextPlaybackSource =
+      sourceName ||
+      (isWavePlay ? get().playbackSource || 'Моя волна' : newQueue ? get().playbackSource : get().playbackSource);
+
+    // Update UI metadata immediately so mini player & MediaSession don't lag behind async URL resolution
     const currentHistory = get().history;
-    const updatedHistory = [track, ...currentHistory.filter((t) => t.id !== track.id)].slice(0, 50);
+    const updatedHistory = [track, ...currentHistory.filter((t) => t.id !== track.id)].slice(0, 100);
 
     if (newQueue) {
       set({
         currentTrack: track,
-        streamUrl,
         queue: newQueue,
         queueIndex: index,
         history: updatedHistory,
+        playbackSource: nextPlaybackSource,
+        streamMeta: null,
         isPlaying: true,
         isLoading: true,
         currentTime: 0,
-        // Only reset waveMode if this is an explicit user playlist play, not an internal wave track change
         ...(isWavePlay ? {} : { waveMode: false, waveSettings: null }),
-      });
-      savePlayerState({
-        currentTrack: track,
-        queue: newQueue,
-        queueIndex: index,
-        history: updatedHistory,
       });
     } else {
       set({
         currentTrack: track,
-        streamUrl,
         history: updatedHistory,
+        playbackSource: nextPlaybackSource,
+        streamMeta: null,
         isPlaying: true,
         isLoading: true,
         currentTime: 0,
       });
+    }
+
+    const streamUrl = preUrl || (await api.getStreamUrl(track.id));
+    if (reqId !== latestPlayRequestId) return;
+
+    set({ streamUrl });
+
+    if (newQueue) {
+      savePlayerState({
+        currentTrack: track,
+        queue: newQueue,
+        queueIndex: index,
+        history: updatedHistory,
+        playbackSource: nextPlaybackSource,
+      });
+    } else {
       savePlayerState({
         currentTrack: track,
         history: updatedHistory,
+        playbackSource: nextPlaybackSource,
       });
     }
+
+    // Fetch real stream metadata (codec/bitrate) asynchronously
+    api
+      .getStreamInfo(track.id)
+      .then((info) => {
+        if (reqId === latestPlayRequestId) {
+          set({ streamMeta: info });
+        }
+      })
+      .catch(() => {});
 
     // Automatically load synchronized lyrics for the track
     useLyricsStore
       .getState()
       .loadLyrics(track.id, track.title, track.artists?.[0], Math.round(track.duration_ms / 1000));
 
+    // Pre-resolve next/prev tracks for instant Lock Screen switching
+    get().warmNeighborTracks();
+
     // If in Wave mode, report trackStarted to advance Yandex Rotor recommendation state
     const { waveMode: isWave, waveStationId: wStationId, waveBatchId: wBatchId } = get();
     if (isWave && wStationId && wBatchId) {
-      api.sendRotorFeedback(
-        wStationId,
-        wBatchId,
-        track.id,
-        track.album_id,
-        'trackStarted'
-      ).catch(() => {});
+      api.sendRotorFeedback(wStationId, wBatchId, track.id, track.album_id, 'trackStarted').catch(() => {});
     }
 
     // Proactive background queue top-up for Wave mode:
     // When 3 or fewer tracks remain ahead, pre-fetch next batch while music is actively playing.
-    // This prevents silence between tracks on mobile iOS which causes iOS to suspend background playback!
     const effectiveWave = isWave || isWavePlay;
     const activeQueue = newQueue || get().queue;
     const activeIdx = index !== undefined ? index : get().queueIndex;
     if (effectiveWave && activeQueue.length - activeIdx <= 3 && wStationId) {
-      api.getStationTracks(wStationId, track.id).then((nextStation) => {
-        if (nextStation.tracks && nextStation.tracks.length > 0) {
-          const currentQueue = get().queue;
-          const existingIds = new Set(currentQueue.map((t) => t.id));
-          const fresh = nextStation.tracks.filter((t) => !existingIds.has(t.id));
-          if (fresh.length > 0) {
-            const updatedQueue = [...currentQueue, ...fresh];
-            set({
-              queue: updatedQueue,
-              waveBatchId: nextStation.batch_id,
-            });
-            savePlayerState({
-              queue: updatedQueue,
-              queueIndex: get().queueIndex,
-              currentTrack: get().currentTrack,
-            });
+      api
+        .getStationTracks(wStationId, track.id)
+        .then((nextStation) => {
+          if (nextStation.tracks && nextStation.tracks.length > 0) {
+            const currentQueue = get().queue;
+            const existingIds = new Set(currentQueue.map((t) => t.id));
+            const fresh = nextStation.tracks.filter((t) => !existingIds.has(t.id));
+            if (fresh.length > 0) {
+              const updatedQueue = [...currentQueue, ...fresh];
+              set({
+                queue: updatedQueue,
+                waveBatchId: nextStation.batch_id,
+              });
+              savePlayerState({
+                queue: updatedQueue,
+                queueIndex: get().queueIndex,
+                currentTrack: get().currentTrack,
+              });
+              get().warmNeighborTracks();
+            }
           }
-        }
-      }).catch(() => {});
+        })
+        .catch(() => {});
     }
   },
 
-  setQueue: (queue: TrackItem[], index = 0) => {
-    // setQueue is always a manual user action, reset wave mode
+  setQueue: (queue: TrackItem[], index = 0, sourceName?: string) => {
     set({ queue, queueIndex: index, waveMode: false, waveSettings: null });
     if (queue.length > 0 && queue[index]) {
-      get().playTrack(queue[index], queue, index, false);
+      get().playTrack(queue[index], queue, index, false, sourceName);
     }
   },
 
@@ -244,6 +334,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     nextQueue.splice(queueIndex + 1, 0, track);
     set({ queue: nextQueue });
     savePlayerState({ queue: nextQueue });
+    get().warmNeighborTracks();
   },
 
   playNext: async () => {
@@ -436,7 +527,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           queueIndex: 0,
         });
         // Pass isWavePlay=true so waveMode is NOT reset
-        await get().playTrack(station.tracks[0], station.tracks, 0, true);
+        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
         // Send radioStarted feedback
         api.sendRotorFeedback(
           station.station_id,
@@ -477,7 +568,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           queueIndex: 0,
         });
         // Pass isWavePlay=true so waveMode is NOT reset
-        await get().playTrack(station.tracks[0], station.tracks, 0, true);
+        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
         api.sendRotorFeedback(
           station.station_id,
           station.batch_id,
@@ -507,7 +598,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           queue: station.tracks,
           queueIndex: 0,
         });
-        await get().playTrack(station.tracks[0], station.tracks, 0, true);
+        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
         api.sendRotorFeedback(
           station.station_id,
           station.batch_id,
@@ -576,4 +667,36 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   isLiked: (trackId: string) => get().likedIds.has(trackId),
+
+  loadLikedAlbums: async () => {
+    try {
+      const ids = await api.getLikedAlbumIds();
+      set({ likedAlbumIds: new Set(ids) });
+    } catch {}
+  },
+
+  toggleAlbumLike: async (albumId: string) => {
+    const { likedAlbumIds } = get();
+    const isCurrentlyLiked = likedAlbumIds.has(albumId);
+    const updated = new Set(likedAlbumIds);
+    if (isCurrentlyLiked) {
+      updated.delete(albumId);
+    } else {
+      updated.add(albumId);
+    }
+    set({ likedAlbumIds: updated });
+
+    try {
+      if (isCurrentlyLiked) {
+        await api.unlikeAlbum(albumId);
+      } else {
+        await api.likeAlbum(albumId);
+      }
+    } catch (e) {
+      set({ likedAlbumIds });
+      console.error('Failed to toggle album like:', e);
+    }
+  },
+
+  isAlbumLiked: (albumId: string) => get().likedAlbumIds.has(albumId),
 }));

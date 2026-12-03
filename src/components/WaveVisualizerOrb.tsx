@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { audioVisualizer } from '../utils/audioVisualizer';
 import { usePlayerStore } from '../store/playerStore';
+import { useWindowStore } from '../store/windowStore';
 
 export interface WaveVisualizerOrbProps {
   onTogglePlay: () => void;
@@ -721,16 +722,27 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const { waveSettings, isPlaying: storeIsPlaying } = usePlayerStore();
+  const waveSettings = usePlayerStore((s) => s.waveSettings);
+  const storeIsPlaying = usePlayerStore((s) => s.isPlaying);
+  const nowPlayingOpen = useWindowStore((s) => s.nowPlayingOpen);
   const effectiveIsPlaying = propIsPlaying ?? storeIsPlaying;
 
   const isPlayingRef = useRef<boolean>(effectiveIsPlaying);
+  const nowPlayingOpenRef = useRef<boolean>(nowPlayingOpen);
+  const resumeLoopRef = useRef<(() => void) | null>(null);
   const targetPaletteRef = useRef<AuraPalette>(resolveTargetPalette(waveSettings));
   const targetShapeRef = useRef<ShapeWeights>(resolveTargetShape(waveSettings));
 
   useEffect(() => {
     isPlayingRef.current = effectiveIsPlaying;
   }, [effectiveIsPlaying]);
+
+  useEffect(() => {
+    nowPlayingOpenRef.current = nowPlayingOpen;
+    if (!nowPlayingOpen) {
+      resumeLoopRef.current?.();
+    }
+  }, [nowPlayingOpen]);
 
   useEffect(() => {
     targetPaletteRef.current = resolveTargetPalette(waveSettings);
@@ -858,12 +870,18 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       col3:         gl.getUniformLocation(particleProg, 'u_col3'),
     };
 
-    let currentDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const isMobileDevice =
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod|Android/i.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+    let dprScale = 1.0;
+    const maxDpr = isMobileDevice ? 1.5 : 2.5;
+    let currentDpr = Math.min((window.devicePixelRatio || 1) * dprScale, maxDpr);
     let orbCenterNDC: [number, number] = [0, 0];
 
     const handleResize = () => {
       const rect = container.getBoundingClientRect();
-      currentDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      currentDpr = Math.min((window.devicePixelRatio || 1) * dprScale, maxDpr);
       const w = Math.max(1, Math.round(rect.width * currentDpr));
       const h = Math.max(1, Math.round(rect.height * currentDpr));
       if (canvas.width !== w || canvas.height !== h) {
@@ -876,8 +894,9 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       orbCenterNDC = [cx * 2 - 1, 1 - cy * 2];
 
       if (bgGl && bgCanvas) {
-        const bw = Math.max(1, Math.round(window.innerWidth));
-        const bh = Math.max(1, Math.round(window.innerHeight));
+        const bgMax = isMobileDevice ? 0.75 : 1.0;
+        const bw = Math.max(1, Math.round(window.innerWidth * bgMax * dprScale));
+        const bh = Math.max(1, Math.round(window.innerHeight * bgMax * dprScale));
         if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
           bgCanvas.width = bw;
           bgCanvas.height = bh;
@@ -916,17 +935,46 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
     const curShape: ShapeWeights = [...targetShapeRef.current];
 
     let rafId = 0;
+    let isInViewport = true;
     let lastTime = performance.now();
+    let fpsFrames = 0;
+    let fpsAccumMs = 0;
+    let lastResizeDownscale = 0;
+
+    const shouldPauseRender = () =>
+      document.visibilityState === 'hidden' || nowPlayingOpenRef.current || !isInViewport;
 
     const render = (now: number) => {
-      const dt = Math.min((now - lastTime) * 0.001, 0.05);
+      if (shouldPauseRender()) {
+        rafId = 0;
+        return;
+      }
+
+      const rawDtMs = now - lastTime;
+      const dt = Math.min(Math.max(rawDtMs * 0.001, 0.001), 0.05);
       lastTime = now;
+
+      // Adaptive resolution downgrade if rendering drops below 38fps
+      if (rawDtMs > 0 && rawDtMs < 150) {
+        fpsFrames++;
+        fpsAccumMs += rawDtMs;
+        if (fpsFrames >= 24) {
+          const avgFps = (fpsFrames * 1000) / Math.max(1, fpsAccumMs);
+          if (avgFps < 38 && dprScale > 0.65 && now - lastResizeDownscale > 3000) {
+            dprScale = Math.max(0.65, Math.round((dprScale * 0.8) * 100) / 100);
+            lastResizeDownscale = now;
+            handleResize();
+          }
+          fpsFrames = 0;
+          fpsAccumMs = 0;
+        }
+      }
 
       let rawSub = 0, rawPunch = 0, rawMid = 0, rawHigh = 0;
       let targetSub = 0, targetBass = 0, targetMid = 0, targetTreble = 0;
 
       if (isPlayingRef.current) {
-        const freqData: Uint8Array = audioVisualizer.getFrequencyData();
+        const freqData: Uint8Array = audioVisualizer.isReady() ? audioVisualizer.getFrequencyData() : new Uint8Array(0);
         const len = freqData ? freqData.length : 0;
         if (len >= 12) {
           rawSub = (
@@ -971,6 +1019,19 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
             const rawBand = softClip(shapeDynamic((sum / (count * 255)) * tiltBoost, bandFloor, bandGamma, 1.0), 1.0);
             const rate = rawBand > smoothBands[b] ? 20.0 : 7.5;
             smoothBands[b] += (rawBand - smoothBands[b]) * (1 - Math.exp(-dt * rate));
+          }
+        } else {
+          // Smooth organic fallback animation when Web Audio analyser is bypassed (iOS Low Power / native audio)
+          const t = now * 0.0022;
+          targetSub = 0.22 + 0.14 * (Math.sin(t * 1.7) * 0.5 + 0.5);
+          targetBass = 0.26 + 0.16 * (Math.sin(t * 2.1 + 0.7) * 0.5 + 0.5);
+          targetMid = 0.28 + 0.14 * (Math.sin(t * 1.4 + 1.5) * 0.5 + 0.5);
+          targetTreble = 0.20 + 0.12 * (Math.cos(t * 2.6) * 0.5 + 0.5);
+          rawSub = targetSub * 0.55;
+          rawPunch = targetBass * 0.55;
+          for (let b = 0; b < 16; b++) {
+            const synthBand = 0.18 + 0.22 * (Math.sin(t * 1.9 + b * 0.55) * 0.5 + 0.5);
+            smoothBands[b] += (synthBand - smoothBands[b]) * (1 - Math.exp(-dt * 8.0));
           }
         }
       } else {
@@ -1134,13 +1195,54 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       gl.drawArrays(gl.POINTS, 0, PARTICLE_COUNT);
       gl.bindVertexArray(null);
 
-      rafId = requestAnimationFrame(render);
+      if (!shouldPauseRender()) {
+        rafId = requestAnimationFrame(render);
+      } else {
+        rafId = 0;
+      }
     };
 
-    rafId = requestAnimationFrame(render);
+    const startRenderLoop = () => {
+      if (rafId === 0 && !shouldPauseRender()) {
+        lastTime = performance.now();
+        rafId = requestAnimationFrame(render);
+      }
+    };
+    const stopRenderLoop = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    resumeLoopRef.current = startRenderLoop;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') stopRenderLoop();
+      else startRenderLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    let viewObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      viewObserver = new IntersectionObserver(
+        (entries) => {
+          isInViewport = entries[0]?.isIntersecting ?? true;
+          if (!isInViewport) stopRenderLoop();
+          else startRenderLoop();
+        },
+        { threshold: 0.01 }
+      );
+      viewObserver.observe(container);
+    }
+
+    startRenderLoop();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      resumeLoopRef.current = null;
+      stopRenderLoop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      viewObserver?.disconnect();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
       canvas.removeEventListener('webglcontextlost', onContextLost);

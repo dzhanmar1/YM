@@ -11,11 +11,14 @@ import {
   Sliders,
   Minimize2,
   Settings,
-  Sparkles,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useEqualizerStore } from '../store/equalizerStore';
 import { useWindowStore } from '../store/windowStore';
+import { useNavigationStore } from '../store/navigationStore';
+import { useUpdaterStore } from '../store/updaterStore';
 
 export type AppTab = 'landing' | 'collection' | 'search';
 
@@ -33,9 +36,20 @@ export function TitleBar({
   onSearchChange,
 }: TitleBarProps) {
   const [isMaximized, setIsMaximized] = useState(false);
-  const { waveMode, isPlaying } = usePlayerStore();
-  const { setModalOpen: setEqOpen } = useEqualizerStore();
-  const { setWaveSettingsOpen, setSettingsOpen } = useWindowStore();
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const setEqOpen = useEqualizerStore((s) => s.setModalOpen);
+  const setWaveSettingsOpen = useWindowStore((s) => s.setWaveSettingsOpen);
+  const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
+
+  const navStackLen = useNavigationStore((s) => s.stack.length);
+  const navForwardLen = useNavigationStore((s) => s.forwardStack.length);
+  const activeRootTab = useNavigationStore((s) => s.activeRootTab);
+  const goBack = useNavigationStore((s) => s.goBack);
+  const goForward = useNavigationStore((s) => s.goForward);
+  const canGoBack = navStackLen > 0 || activeRootTab !== 'landing';
+  const canGoForward = navForwardLen > 0;
+
+  const updateAvailable = useUpdaterStore((s) => s.status === 'available');
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -113,9 +127,9 @@ export function TitleBar({
         }
       }}
       style={{
-        height: 50,
-        backgroundColor: '#0a0a0a',
-        borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+        height: 52,
+        backgroundColor: '#10131C',
+        borderBottom: '1px solid rgba(45, 48, 58, 0.75)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -125,8 +139,8 @@ export function TitleBar({
         userSelect: 'none',
       }}
     >
-      {/* LEFT: Branding & Main Navigation Tabs */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }} data-tauri-drag-region>
+      {/* LEFT: Branding, History Nav & Main Navigation Tabs */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }} data-tauri-drag-region>
         {/* Brand Logo & Name */}
         <div
           data-tauri-drag-region
@@ -142,7 +156,7 @@ export function TitleBar({
               width: 28,
               height: 28,
               borderRadius: 8,
-              backgroundColor: '#a3021a',
+              backgroundColor: '#FF3B5C',
               color: '#ffffff',
               display: 'flex',
               alignItems: 'center',
@@ -150,7 +164,7 @@ export function TitleBar({
               fontWeight: 900,
               fontSize: 13,
               letterSpacing: -0.5,
-              boxShadow: '0 2px 10px rgba(163, 2, 26, 0.4)',
+              boxShadow: '0 2px 12px rgba(255, 59, 92, 0.38)',
             }}
           >
             YM
@@ -159,12 +173,60 @@ export function TitleBar({
             style={{
               fontSize: 13,
               fontWeight: 700,
-              color: '#ffffff',
+              color: '#E0E2EF',
               letterSpacing: '-0.01em',
             }}
           >
-            Музыка
+            Aura
           </span>
+        </div>
+
+        {/* History Back / Forward */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={() => goBack()}
+            title="Назад (Alt+←)"
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 7,
+              border: '1px solid rgba(45, 48, 58, 0.8)',
+              backgroundColor: '#181B24',
+              color: canGoBack ? '#E0E2EF' : '#53586E',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: canGoBack ? 'pointer' : 'default',
+              opacity: canGoBack ? 1 : 0.45,
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <ChevronLeft size={15} />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={() => goForward()}
+            title="Вперёд (Alt+→)"
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 7,
+              border: '1px solid rgba(45, 48, 58, 0.8)',
+              backgroundColor: '#181B24',
+              color: canGoForward ? '#E0E2EF' : '#53586E',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: canGoForward ? 'pointer' : 'default',
+              opacity: canGoForward ? 1 : 0.45,
+              transition: 'all 0.15s ease',
+            }}
+          >
+            <ChevronRight size={15} />
+          </button>
         </div>
 
         {/* Clean Nav Pills */}
@@ -172,8 +234,9 @@ export function TitleBar({
           style={{
             display: 'flex',
             alignItems: 'center',
-            backgroundColor: 'rgba(255, 255, 255, 0.05)',
-            borderRadius: 8,
+            backgroundColor: '#181B24',
+            border: '1px solid rgba(45, 48, 58, 0.7)',
+            borderRadius: 9,
             padding: 3,
             gap: 2,
           }}
@@ -181,13 +244,13 @@ export function TitleBar({
           <button
             onClick={() => onSelectTab('landing')}
             style={{
-              padding: '6px 14px',
+              padding: '5px 14px',
               borderRadius: 6,
               border: 'none',
-              backgroundColor: currentTab === 'landing' ? '#ffffff' : 'transparent',
-              color: currentTab === 'landing' ? '#000000' : '#aaaaaa',
+              backgroundColor: currentTab === 'landing' && navStackLen === 0 ? '#FF3B5C' : 'transparent',
+              color: currentTab === 'landing' && navStackLen === 0 ? '#ffffff' : '#9EA3B8',
               fontSize: 12,
-              fontWeight: currentTab === 'landing' ? 700 : 500,
+              fontWeight: currentTab === 'landing' && navStackLen === 0 ? 700 : 500,
               cursor: 'pointer',
               transition: 'all 0.15s ease',
             }}
@@ -197,13 +260,13 @@ export function TitleBar({
           <button
             onClick={() => onSelectTab('collection')}
             style={{
-              padding: '6px 14px',
+              padding: '5px 14px',
               borderRadius: 6,
               border: 'none',
-              backgroundColor: currentTab === 'collection' ? '#ffffff' : 'transparent',
-              color: currentTab === 'collection' ? '#000000' : '#aaaaaa',
+              backgroundColor: currentTab === 'collection' && navStackLen === 0 ? '#FF3B5C' : 'transparent',
+              color: currentTab === 'collection' && navStackLen === 0 ? '#ffffff' : '#9EA3B8',
               fontSize: 12,
-              fontWeight: currentTab === 'collection' ? 700 : 500,
+              fontWeight: currentTab === 'collection' && navStackLen === 0 ? 700 : 500,
               cursor: 'pointer',
               transition: 'all 0.15s ease',
             }}
@@ -306,10 +369,10 @@ export function TitleBar({
               display: 'flex',
               alignItems: 'center',
               gap: 6,
-              background: waveMode ? 'rgba(163, 2, 26, 0.25)' : 'transparent',
-              color: waveMode ? '#ffffff' : '#aaaaaa',
-              border: waveMode ? '1px solid #a3021a' : '1px solid transparent',
-              borderRadius: 6,
+              background: waveMode ? 'rgba(255, 59, 92, 0.2)' : 'transparent',
+              color: waveMode ? '#E0E2EF' : '#9EA3B8',
+              border: waveMode ? '1px solid #FF3B5C' : '1px solid transparent',
+              borderRadius: 7,
               padding: '5px 10px',
               cursor: 'pointer',
               fontSize: 11,
@@ -318,7 +381,7 @@ export function TitleBar({
             }}
             title="Настройки Моей Волны"
           >
-            <Radio size={13} />
+            <Radio size={13} color={waveMode ? '#FF3B5C' : 'currentColor'} />
             <span>Волна</span>
           </button>
 
@@ -372,12 +435,13 @@ export function TitleBar({
           <button
             onClick={() => setSettingsOpen(true)}
             style={{
+              position: 'relative',
               width: 32,
               height: 32,
               borderRadius: 6,
               border: 'none',
               backgroundColor: 'transparent',
-              color: '#aaaaaa',
+              color: '#9EA3B8',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -385,10 +449,24 @@ export function TitleBar({
               transition: 'all 0.15s ease',
             }}
             onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.08)'; e.currentTarget.style.color = '#ffffff'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = '#aaaaaa'; }}
-            title="Настройки"
+            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = '#9EA3B8'; }}
+            title={updateAvailable ? 'Доступно обновление — Настройки' : 'Настройки'}
           >
             <Settings size={14} />
+            {updateAvailable && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 6,
+                  right: 6,
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  backgroundColor: '#FF3B5C',
+                  boxShadow: '0 0 8px #FF3B5C',
+                }}
+              />
+            )}
           </button>
         </div>
 

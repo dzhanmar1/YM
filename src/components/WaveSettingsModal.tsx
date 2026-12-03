@@ -12,6 +12,10 @@ import {
   Coffee,
   CloudRain,
   Loader2,
+  Briefcase,
+  Car,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { useWindowStore } from '../store/windowStore';
 import { usePlayerStore } from '../store/playerStore';
@@ -19,11 +23,11 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
 
 const ACTIVITIES = [
-  { id: 'work-background', label: 'Работа', icon: '💼' },
-  { id: 'workout', label: 'Спорт', icon: '⚡' },
-  { id: 'driving', label: 'В дороге', icon: '🚗' },
-  { id: 'wake-up', label: 'Утро', icon: '🌅' },
-  { id: 'fall-asleep', label: 'Сон', icon: '🌙' },
+  { id: 'work-background', label: 'Работа', icon: Briefcase },
+  { id: 'workout', label: 'Спорт', icon: Zap },
+  { id: 'driving', label: 'В дороге', icon: Car },
+  { id: 'wake-up', label: 'Утро', icon: Sun },
+  { id: 'fall-asleep', label: 'Сон', icon: Moon },
 ];
 
 const LANGUAGES = [
@@ -47,8 +51,11 @@ const MOODS = [
 
 export const WaveSettingsModal: React.FC = () => {
   const isMobile = useIsMobile();
-  const { waveSettingsOpen, setWaveSettingsOpen } = useWindowStore();
-  const { waveMode, startWave, startCustomWave } = usePlayerStore();
+  const waveSettingsOpen = useWindowStore((s) => s.waveSettingsOpen);
+  const setWaveSettingsOpen = useWindowStore((s) => s.setWaveSettingsOpen);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const startWave = usePlayerStore((s) => s.startWave);
+  const startCustomWave = usePlayerStore((s) => s.startCustomWave);
 
   const [selectedActivity, setSelectedActivity] = useState<string | null>(null);
   const [selectedCharacter, setSelectedCharacter] = useState<string | null>(null);
@@ -247,6 +254,7 @@ export const WaveSettingsModal: React.FC = () => {
           <div className="flex flex-wrap gap-2">
             {ACTIVITIES.map((a) => {
               const isSelected = selectedActivity === a.id;
+              const ActivityIcon = a.icon;
               return (
                 <button
                   key={a.id}
@@ -258,7 +266,7 @@ export const WaveSettingsModal: React.FC = () => {
                       : 'bg-dark-surface-container-low border-dark-outline-variant text-dark-on-surface hover:border-dark-on-surface/40'
                   }`}
                 >
-                  <span className="text-sm">{a.icon}</span>
+                  <ActivityIcon size={14} className={isSelected ? 'text-accent' : 'text-muted'} />
                   <span className="font-label text-label-sm">{a.label}</span>
                 </button>
               );

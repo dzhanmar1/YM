@@ -4,6 +4,7 @@ export interface TrackItem {
   duration_ms: number;
   cover_uri?: string;
   artists: string[];
+  artist_ids?: string[];
   album_title?: string;
   album_id?: string;
   available: boolean;
@@ -30,6 +31,52 @@ export interface Album {
   year?: number;
   cover_uri?: string;
   artist_name?: string;
+  artist_id?: string;
+  track_count?: number;
+}
+
+export interface ArtistDetails {
+  artist: Artist;
+  popular_tracks: TrackItem[];
+  albums: Album[];
+  also_albums: Album[];
+  similar_artists: Artist[];
+  likes_count?: number;
+  ratings?: {
+    month: number;
+    week?: number;
+    day?: number;
+  };
+  description?: string;
+}
+
+export interface AlbumDetails {
+  album: Album;
+  artists: Artist[];
+  tracks: TrackItem[];
+  genre?: string;
+  description?: string;
+  likes_count?: number;
+  track_count?: number;
+}
+
+export interface StreamInfo {
+  url: string;
+  codec: string;
+  bitrate: number;
+  quality: string;
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_notes: string;
+  published_at?: string;
+  download_url?: string;
+  html_url?: string;
+  asset_name?: string;
+  source: 'tauri' | 'github';
 }
 
 export interface SearchResults {

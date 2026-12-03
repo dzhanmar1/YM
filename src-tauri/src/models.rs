@@ -16,6 +16,8 @@ pub struct TrackItemDto {
     pub duration_ms: u32,
     pub cover_uri: Option<String>,
     pub artists: Vec<String>,
+    #[serde(default)]
+    pub artist_ids: Vec<String>,
     pub album_title: Option<String>,
     pub album_id: Option<String>,
     pub available: bool,
@@ -36,6 +38,61 @@ pub struct AlbumDto {
     pub year: Option<u32>,
     pub cover_uri: Option<String>,
     pub artist_name: Option<String>,
+    #[serde(default)]
+    pub artist_id: Option<String>,
+    #[serde(default)]
+    pub track_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistRatingsDto {
+    pub month: u32,
+    pub week: Option<u32>,
+    pub day: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistDetailsDto {
+    pub artist: ArtistDto,
+    pub popular_tracks: Vec<TrackItemDto>,
+    pub albums: Vec<AlbumDto>,
+    pub also_albums: Vec<AlbumDto>,
+    pub similar_artists: Vec<ArtistDto>,
+    pub likes_count: Option<u32>,
+    pub ratings: Option<ArtistRatingsDto>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumDetailsDto {
+    pub album: AlbumDto,
+    pub artists: Vec<ArtistDto>,
+    pub tracks: Vec<TrackItemDto>,
+    pub genre: Option<String>,
+    pub description: Option<String>,
+    pub likes_count: Option<u32>,
+    pub track_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamInfoDto {
+    pub url: String,
+    pub codec: String,
+    pub bitrate: u32,
+    pub quality: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateInfoDto {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_notes: String,
+    pub published_at: Option<String>,
+    pub download_url: Option<String>,
+    pub html_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

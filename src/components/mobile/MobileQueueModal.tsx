@@ -9,17 +9,16 @@ interface MobileQueueModalProps {
 }
 
 export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
-  const {
-    queue,
-    queueIndex,
-    currentTrack,
-    isPlaying,
-    togglePlay,
-    playTrack,
-    toggleShuffle,
-    shuffle,
-    waveMode,
-  } = usePlayerStore();
+  const queue = usePlayerStore((s) => s.queue);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
 
   const activeTrackRef = useRef<HTMLLIElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -47,10 +46,10 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
       style={{ willChange: 'transform' }}
     >
       {/* Soft Ambient Glow */}
-      <div className="pointer-events-none fixed top-1/4 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full bg-accent opacity-10 blur-3xl" />
+      <div className="pointer-events-none absolute top-1/4 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full bg-accent opacity-10 blur-3xl" />
 
       {/* Header */}
-      <header className="sticky top-0 z-20 bg-dark-surface/95 backdrop-blur-md px-page-margin pt-gutter-md pb-gutter-md flex flex-col gap-gutter-md border-b border-dark-outline-variant/30 shrink-0">
+      <header className="sticky top-0 z-20 bg-dark-surface/95 backdrop-blur-md px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex flex-col gap-gutter-md border-b border-dark-outline-variant/30 shrink-0">
         <div className="flex justify-center">
           <button
             type="button"
@@ -151,9 +150,24 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
                     </div>
                   </div>
 
-                  <span className="font-mono text-label-sm text-muted tabular-nums shrink-0">
-                    {formatDuration(track.duration_ms)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-label-sm text-muted tabular-nums">
+                      {formatDuration(track.duration_ms)}
+                    </span>
+                    {!isCurrent && (
+                      <button
+                        type="button"
+                        aria-label="Убрать из очереди"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeFromQueue(idx);
+                        }}
+                        className="p-1.5 rounded-lg text-muted hover:text-accent transition-colors"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
                 </li>
               );
             })}
@@ -191,7 +205,7 @@ export function MobileQueueModal({ onBackToPlayer }: MobileQueueModalProps) {
             onClick={toggleShuffle}
             className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full transition-all active:scale-95 ${
               shuffle
-                ? 'bg-accent text-light-on-primary font-semibold shadow-md'
+                ? 'bg-accent text-white font-semibold shadow-md'
                 : 'bg-dark-surface-container-low text-dark-on-surface hover:bg-dark-surface-container'
             }`}
           >

@@ -1,5 +1,8 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
+  AlbumDetails,
+  AppUpdateInfo,
+  ArtistDetails,
   AuthStatus,
   CacheStats,
   CustomWaveOptions,
@@ -7,6 +10,7 @@ import type {
   Playlist,
   RotorStation,
   SearchResults,
+  StreamInfo,
   SyncedLyrics,
   TrackItem,
 } from '../types';
@@ -39,6 +43,21 @@ export async function extractTokenFromCookies(cookies: string): Promise<string> 
 export async function getStreamUrl(trackId: string): Promise<string> {
   if (!isTauri()) return web.getStreamUrl(trackId);
   return invoke('cmd_get_stream_url', { trackId });
+}
+
+export function getPreResolvedWebStreamUrl(trackId: string): string | null {
+  if (isTauri()) return null;
+  return web.buildWebStreamUrl(trackId);
+}
+
+export async function getStreamInfo(trackId: string): Promise<StreamInfo> {
+  if (!isTauri()) return web.getStreamInfo(trackId);
+  return invoke('cmd_get_stream_info', { trackId });
+}
+
+export async function getAudioOutputDevice(): Promise<string | null> {
+  if (!isTauri()) return web.getAudioOutputDevice();
+  return invoke('cmd_get_audio_output_device');
 }
 
 export async function getCacheStats(): Promise<CacheStats> {
@@ -180,4 +199,41 @@ export async function saveEqualizer(settingsJson: string): Promise<void> {
 export async function loadEqualizer(): Promise<string | null> {
   if (!isTauri()) return web.loadEqualizer();
   return invoke('cmd_load_equalizer');
+}
+
+// Artist, Album & Album Likes
+export async function getArtistDetails(artistId: string): Promise<ArtistDetails> {
+  if (!isTauri()) return web.getArtistDetails(artistId);
+  return invoke('cmd_get_artist', { artistId });
+}
+
+export async function getAlbumDetails(albumId: string): Promise<AlbumDetails> {
+  if (!isTauri()) return web.getAlbumDetails(albumId);
+  return invoke('cmd_get_album', { albumId });
+}
+
+export async function getLikedAlbumIds(): Promise<string[]> {
+  if (!isTauri()) return web.getLikedAlbumIds();
+  return invoke('cmd_get_liked_album_ids');
+}
+
+export async function likeAlbum(albumId: string): Promise<void> {
+  if (!isTauri()) return web.likeAlbum(albumId);
+  return invoke('cmd_like_album', { albumId });
+}
+
+export async function unlikeAlbum(albumId: string): Promise<void> {
+  if (!isTauri()) return web.unlikeAlbum(albumId);
+  return invoke('cmd_unlike_album', { albumId });
+}
+
+// Updates
+export async function checkGithubRelease(): Promise<AppUpdateInfo> {
+  if (!isTauri()) return web.checkGithubRelease();
+  return invoke('cmd_check_github_release');
+}
+
+export async function downloadReleaseAsset(url: string, assetName: string): Promise<string> {
+  if (!isTauri()) throw new Error('Desktop only');
+  return invoke('cmd_download_release_asset', { url, assetName });
 }

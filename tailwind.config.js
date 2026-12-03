@@ -3,6 +3,7 @@ export default {
   darkMode: 'class',
   content: [
     "./index.html",
+    "./mini.html",
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
@@ -83,12 +84,11 @@ export default {
         'page-margin': '20px',
       },
       fontFamily: {
-        'display': ['"Unbounded"', 'sans-serif'],
-        'headline': ['"Unbounded"', 'sans-serif'],
-        'title': ['"Jost"', '"Inter"', 'sans-serif'],
-        'body': ['"Jost"', '"Inter"', 'sans-serif'],
-        'label': ['"Jost"', '"Inter"', 'sans-serif'],
-        'prosto': ['"Prosto One"', 'cursive', 'sans-serif'],
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
         'mono': ['"JetBrains Mono"', 'monospace'],
       },
       fontSize: {
@@ -98,11 +98,14 @@ export default {
         'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '700' }],
         'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
         'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
         'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
         'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-xs': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
         'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
         'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
         'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-xs': ['10px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
         'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
       },
       transitionDuration: {

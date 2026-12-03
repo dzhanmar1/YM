@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import crypto from 'crypto';
 
 const SECRET = 'XGRlBW9FXlekgbPrRHuSiA';
+const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Enable CORS
@@ -13,7 +14,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).end();
   }
 
-  const { trackId, token } = req.query;
+  const { trackId, token, quality, codecs } = req.query;
 
   if (!trackId || typeof trackId !== 'string') {
     return res.status(400).json({ error: 'Missing trackId parameter' });
@@ -24,9 +25,49 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(401).json({ error: 'Missing OAuth token' });
   }
 
+  const qualityStr = typeof quality === 'string' ? quality : 'hq_320';
+  const codecsStr = typeof codecs === 'string' ? codecs : '';
+
   try {
     const rawClientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || (req.headers['x-real-ip'] as string);
     const clientIp = rawClientIp && !rawClientIp.startsWith('10.') && !rawClientIp.startsWith('192.168.') ? rawClientIp : '5.255.255.5';
+
+    // 0. Try /get-file-info for lossless or hq_320
+    if (qualityStr === 'lossless' || qualityStr === 'hq_320') {
+      try {
+        const ymQuality = qualityStr === 'lossless' ? 'lossless' : 'nq';
+        const defaultCodecs = qualityStr === 'lossless' ? 'flac,flac-mp4,aac-mp4,mp3' : 'mp3,aac';
+        const codecsList = (codecsStr || defaultCodecs).split(',').map((c) => c.trim()).filter(Boolean);
+        const ts = Math.floor(Date.now() / 1000).toString();
+        const signStr = `${ts}${trackId}${ymQuality}${codecsList.join('')}raw`;
+        const sign = crypto.createHmac('sha256', FILE_INFO_SIGN_KEY).update(signStr).digest('base64').slice(0, -1);
+        const params = new URLSearchParams({
+          ts,
+          trackId,
+          quality: ymQuality,
+          codecs: codecsList.join(','),
+          transports: 'raw',
+          sign,
+        });
+        const fiResp = await fetch(`https://api.music.yandex.net/get-file-info?${params.toString()}`, {
+          headers: {
+            Authorization: `OAuth ${authToken}`,
+            'X-Yandex-Music-Client': 'YandexMusicAndroid/24023621',
+            'User-Agent': 'YandexMusicAndroid/24023621',
+            'X-Forwarded-For': `${clientIp}, 5.255.255.5`,
+            'X-Real-IP': clientIp,
+          },
+        });
+        if (fiResp.ok) {
+          const fiJson: any = await fiResp.json();
+          const directUrl = fiJson?.result?.downloadInfo?.url || fiJson?.result?.downloadInfo?.urls?.[0];
+          if (directUrl) {
+            res.setHeader('Location', directUrl);
+            return res.status(302).end();
+          }
+        }
+      } catch {}
+    }
 
     // 1. Fetch download-info
     const infoResp = await fetch(`https://api.music.yandex.net/tracks/${trackId}/download-info`, {
@@ -49,10 +90,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(404).json({ error: 'No download info found' });
     }
 
-    // Pick best 320kbps MP3
-    const best = results
-      .filter((r: any) => r.codec === 'mp3')
-      .sort((a: any, b: any) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0))[0] || results[0];
+    // Pick MP3 matching requested quality
+    const mp3Items = results.filter((r: any) => r.codec === 'mp3');
+    let best = results[0];
+    if (qualityStr === 'low_128' && mp3Items.length > 0) {
+      best = [...mp3Items].sort((a: any, b: any) => (a.bitrateInKbps || 320) - (b.bitrateInKbps || 320))[0];
+    } else if (qualityStr === 'medium_192' && mp3Items.length > 0) {
+      best = [...mp3Items].sort(
+        (a: any, b: any) => Math.abs((a.bitrateInKbps || 320) - 192) - Math.abs((b.bitrateInKbps || 320) - 192)
+      )[0];
+    } else if (mp3Items.length > 0) {
+      best = [...mp3Items].sort((a: any, b: any) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0))[0];
+    }
 
     const downloadInfoUrl = best.downloadInfoUrl || best.download_info_url;
     if (!downloadInfoUrl) {

@@ -1,11 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Play,
   Pause,
-  ArrowLeft,
-  Flame,
   Sparkles,
-  Radio,
   SlidersHorizontal,
   Search,
   Loader2,
@@ -15,10 +12,12 @@ import {
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
+import { useNavigationStore } from '../store/navigationStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { TrackItemRow } from '../components/TrackItemRow';
+import { ArtistLinks } from '../components/ArtistLinks';
 import { WaveVisualizerOrb } from '../components/WaveVisualizerOrb';
-import type { LandingData, PersonalPlaylist, TrackItem, ChartTrack } from '../types';
+import type { LandingData, PersonalPlaylist } from '../types';
 import { formatCoverUrl } from '../types';
 
 interface LandingPageProps {
@@ -44,23 +43,23 @@ const MOOD_CHIPS = [
 export function LandingPage({ onSelectTab }: LandingPageProps) {
   const [data, setData] = useState<LandingData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedPlaylist, setSelectedPlaylist] = useState<PersonalPlaylist | null>(null);
-  const [playlistTracks, setPlaylistTracks] = useState<TrackItem[]>([]);
-  const [loadingTracks, setLoadingTracks] = useState(false);
   const [viewMode, setViewMode] = useState<'overview' | 'chart'>('overview');
 
-  const {
-    playTrack,
-    setQueue,
-    isPlaying,
-    togglePlay,
-    waveMode,
-    waveSettings,
-    startWave,
-    startCustomWave,
-  } = usePlayerStore();
+  const setQueue = usePlayerStore((s) => s.setQueue);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const waveSettings = usePlayerStore((s) => s.waveSettings);
+  const startWave = usePlayerStore((s) => s.startWave);
+  const startCustomWave = usePlayerStore((s) => s.startCustomWave);
 
-  const { setWaveSettingsOpen, setSettingsOpen } = useWindowStore();
+  const setWaveSettingsOpen = useWindowStore((s) => s.setWaveSettingsOpen);
+  const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
+
+  const openPlaylist = useNavigationStore((s) => s.openPlaylist);
+  const openAlbum = useNavigationStore((s) => s.openAlbum);
+  const openSearch = useNavigationStore((s) => s.openSearch);
+
   const isMobile = useIsMobile();
 
   useEffect(() => {
@@ -118,18 +117,11 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
     }
   };
 
-  const handleSelectPlaylist = async (playlist: PersonalPlaylist) => {
-    setSelectedPlaylist(playlist);
-    setLoadingTracks(true);
-    try {
-      const tracks = await api.getPlaylistTracks(playlist.kind, playlist.owner_login);
-      setPlaylistTracks(tracks);
-    } catch (err) {
-      console.error('Failed to load personal playlist tracks:', err);
-      setPlaylistTracks([]);
-    } finally {
-      setLoadingTracks(false);
-    }
+  const handleSelectPlaylist = (playlist: PersonalPlaylist) => {
+    openPlaylist(playlist.owner_login, playlist.kind, {
+      title: playlist.title,
+      coverUri: playlist.cover_uri,
+    });
   };
 
   const handleQuickPlayPlaylist = async (e: React.MouseEvent, playlist: PersonalPlaylist) => {
@@ -137,102 +129,19 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
     try {
       const tracks = await api.getPlaylistTracks(playlist.kind, playlist.owner_login);
       if (tracks.length > 0) {
-        setQueue(tracks, 0);
+        setQueue(tracks, 0, playlist.title);
       }
     } catch (err) {
       console.error('Failed to play playlist directly:', err);
     }
   };
 
-  const handlePlayChartTrack = (track: TrackItem, index: number) => {
-    const allChartTracks = (data?.chart_tracks || []).map((ct) => ct.track);
-    playTrack(track, allChartTracks, index);
-  };
+  const personalPlaylists = data?.personal_playlists || [];
+  const chartTracks = data?.chart_tracks || [];
+  const newReleases = data?.new_releases || [];
+  const allChartTracks = useMemo(() => chartTracks.map((ct) => ct.track), [chartTracks]);
 
-  // 1. Detail View when a Personal Playlist is opened
-  if (selectedPlaylist) {
-    return (
-      <div className="h-full flex flex-col overflow-hidden bg-dark-surface text-dark-on-surface">
-        {/* Detail Header */}
-        <div className="p-gutter-md border-b border-dark-outline-variant bg-dark-surface-container-low shrink-0">
-          <button
-            type="button"
-            onClick={() => setSelectedPlaylist(null)}
-            className="flex items-center gap-gutter-xs text-muted hover:text-dark-on-surface text-body-sm mb-gutter-md transition-colors"
-          >
-            <ArrowLeft size={16} />
-            <span>Назад к рекомендациям</span>
-          </button>
-
-          <div className="flex items-center gap-gutter-lg">
-            <div className="w-24 h-24 rounded-lg overflow-hidden bg-dark-surface-container border border-dark-outline-variant shrink-0 shadow-lg">
-              {selectedPlaylist.cover_uri ? (
-                <img
-                  src={formatCoverUrl(selectedPlaylist.cover_uri, '200x200')}
-                  alt={selectedPlaylist.title}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-accent">
-                  <Sparkles size={36} />
-                </div>
-              )}
-            </div>
-
-            <div className="flex-1 min-w-0">
-              <span className="font-label text-label-sm text-accent uppercase tracking-wider">
-                {selectedPlaylist.header || 'Персональный микс'}
-              </span>
-              <h1 className="font-headline text-headline-md text-dark-on-surface truncate mt-0.5">
-                {selectedPlaylist.title}
-              </h1>
-              <p className="font-body text-body-sm text-muted truncate mt-1">
-                {selectedPlaylist.description || `${selectedPlaylist.track_count} треков`}
-              </p>
-            </div>
-
-            {playlistTracks.length > 0 && !loadingTracks && (
-              <button
-                type="button"
-                onClick={() => setQueue(playlistTracks, 0)}
-                className="shrink-0 w-11 h-11 rounded-full bg-dark-on-surface text-dark-surface flex items-center justify-center shadow-lg active:scale-95 transition-transform"
-                title="Слушать плейлист"
-              >
-                <Play size={20} fill="currentColor" className="ml-0.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Tracks List */}
-        <div className="flex-1 overflow-y-auto no-scrollbar p-gutter-md pb-44">
-          {loadingTracks ? (
-            <div className="flex items-center justify-center h-48 gap-gutter-sm text-muted font-mono text-label-md">
-              <Loader2 size={24} className="animate-spin text-accent" />
-              <span>ЗАГРУЗКА ТРЕКОВ...</span>
-            </div>
-          ) : playlistTracks.length === 0 ? (
-            <div className="text-center text-muted py-16 font-mono text-body-sm">
-              В этом плейлисте пока нет треков.
-            </div>
-          ) : (
-            <div className="flex flex-col gap-gutter-xs">
-              {playlistTracks.map((track, idx) => (
-                <TrackItemRow
-                  key={`${track.id}-${idx}`}
-                  track={track}
-                  index={idx}
-                  tracks={playlistTracks}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // 2. Loading State
+  // Loading State
   if (loading && !data) {
     return (
       <div className="h-full flex items-center justify-center gap-gutter-md text-muted font-mono text-label-md bg-dark-surface">
@@ -241,9 +150,6 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
       </div>
     );
   }
-
-  const personalPlaylists = data?.personal_playlists || [];
-  const chartTracks = data?.chart_tracks || [];
 
   // Find specific playlists for the Bento grid
   const premierePlaylist =
@@ -278,7 +184,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
         <header className="sticky top-0 z-20 bg-dark-surface/95 backdrop-blur-md px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-sm border-b border-dark-outline-variant/30 shrink-0">
           <button
             type="button"
-            onClick={() => onSelectTab?.('search')}
+            onClick={() => (onSelectTab ? onSelectTab('search') : openSearch())}
             aria-label="Быстрый поиск музыки"
             className="flex-1 flex items-center gap-gutter-sm px-gutter-lg py-2 rounded-full bg-dark-surface-container-low border border-dark-outline-variant text-muted hover:text-dark-on-surface transition-colors duration-state-change active:scale-[0.99]"
           >
@@ -546,7 +452,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             </div>
           </section>
 
-          {/* 3. Live Chart Strip (Топ-100) */}
+          {/* 3. Live Chart Strip (Топ-100) — unified TrackItemRow with swipe-to-queue */}
           <section className="flex flex-col gap-gutter-md" aria-labelledby="chart-strip-title">
             <div className="flex items-baseline justify-between">
               <h2 id="chart-strip-title" className="font-headline text-headline-md text-dark-on-surface">
@@ -555,68 +461,67 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               <span className="font-label text-label-md text-accent">Топ треки</span>
             </div>
 
-            <div className="flex flex-col gap-gutter-xs">
-              {chartTracks.slice(0, 10).map((item, index) => {
-                const track = item.track;
-                const position = item.position || index + 1;
-                const shift = item.shift ?? 0;
-                const cover = track.cover_uri
-                  ? formatCoverUrl(track.cover_uri, '100x100')
-                  : null;
-
-                return (
-                  <div
-                    key={`${track.id}-${index}`}
-                    onClick={() => handlePlayChartTrack(track, index)}
-                    className="flex items-center justify-between gap-gutter-md p-gutter-sm rounded-lg bg-dark-surface-container-low hover:bg-dark-surface-container cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-center gap-gutter-md min-w-0">
-                      <span
-                        className={`font-mono text-title-md w-5 text-center tabular-nums shrink-0 ${
-                          position === 1 ? 'text-accent font-bold' : 'text-muted'
-                        }`}
-                      >
-                        {position}
-                      </span>
-
-                      {cover ? (
-                        <img
-                          src={cover}
-                          alt={track.title}
-                          className="w-11 h-11 rounded-md object-cover shrink-0 bg-dark-surface-container"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-md bg-dark-surface-container flex items-center justify-center shrink-0 text-muted">
-                          <Disc size={18} />
-                        </div>
-                      )}
-
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-title text-title-md text-dark-on-surface truncate">
-                          {track.title}
-                        </span>
-                        <span className="font-body text-body-sm text-muted truncate">
-                          {track.artists.join(', ')}
-                        </span>
-                      </div>
-                    </div>
-
-                    <span
-                      className={`font-mono text-label-sm tabular-nums shrink-0 ${
-                        shift > 0
-                          ? 'text-dark-tertiary'
-                          : shift < 0
-                          ? 'text-dark-error'
-                          : 'text-muted'
-                      }`}
-                    >
-                      {shift > 0 ? `↑ +${shift}` : shift < 0 ? `↓ ${shift}` : '—'}
-                    </span>
-                  </div>
-                );
-              })}
+            <div className="flex flex-col">
+              {chartTracks.slice(0, 15).map((item, index) => (
+                <TrackItemRow
+                  key={`${item.track.id}-${index}`}
+                  track={item.track}
+                  index={index}
+                  tracks={allChartTracks}
+                  rank={item.position || index + 1}
+                  rankShift={item.shift}
+                  showAlbum={false}
+                  playbackSource="Чарт"
+                />
+              ))}
             </div>
           </section>
+
+          {/* 4. New Releases Horizontal Shelf */}
+          {newReleases.length > 0 && (
+            <section className="flex flex-col gap-gutter-md" aria-labelledby="new-releases-title-mobile">
+              <div className="flex items-baseline justify-between">
+                <h2 id="new-releases-title-mobile" className="font-headline text-headline-md text-dark-on-surface">
+                  Новые релизы
+                </h2>
+                <span className="font-label text-label-sm text-muted">Альбомы и синглы</span>
+              </div>
+              <div className="w-full overflow-x-auto no-scrollbar py-1 overscroll-x-contain touch-pan-x">
+                <div className="inline-flex items-stretch gap-3 px-0.5">
+                  {newReleases.slice(0, 16).map((alb) => (
+                    <article
+                      key={alb.id}
+                      onClick={() => openAlbum(alb.id, alb.title)}
+                      className="w-36 shrink-0 rounded-xl bg-dark-surface-container-low p-2.5 flex flex-col gap-2 border border-dark-outline-variant cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <div className="w-full aspect-square rounded-lg overflow-hidden bg-dark-surface-container">
+                        {alb.cover_uri ? (
+                          <img
+                            src={formatCoverUrl(alb.cover_uri, '300x300')}
+                            alt={alb.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-muted">
+                            <Disc size={28} />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-dark-on-surface truncate">
+                          {alb.title}
+                        </div>
+                        <div className="text-[11px] text-dark-on-surface-variant truncate mt-0.5">
+                          {alb.artist_name || 'Релиз'}
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
         </main>
       </div>
     );
@@ -809,35 +714,68 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               ))}
             </div>
           </section>
+          {/* New Releases Shelf (Desktop) */}
+          {newReleases.length > 0 && (
+            <section className="mb-10">
+              <div className="flex items-baseline justify-between mb-4">
+                <h2 className="font-headline text-headline-md text-dark-on-surface">
+                  Новые релизы
+                </h2>
+                <span className="font-label text-label-sm text-muted">Свежие альбомы и синглы</span>
+              </div>
+              <div className="grid grid-cols-5 gap-4">
+                {newReleases.slice(0, 10).map((alb) => (
+                  <div
+                    key={alb.id}
+                    onClick={() => openAlbum(alb.id, alb.title)}
+                    className="p-3.5 rounded-xl bg-dark-surface-container-low border border-dark-outline-variant hover:bg-dark-surface-container hover:border-accent/40 cursor-pointer transition-all group"
+                  >
+                    <div className="w-full aspect-square rounded-lg overflow-hidden bg-dark-surface-container mb-3 relative">
+                      {alb.cover_uri ? (
+                        <img
+                          src={formatCoverUrl(alb.cover_uri, '400x400')}
+                          alt={alb.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-muted">
+                          <Disc size={32} />
+                        </div>
+                      )}
+                    </div>
+                    <h3 className="font-headline text-title-md text-dark-on-surface truncate">
+                      {alb.title}
+                    </h3>
+                    <div className="text-body-sm text-muted truncate mt-1">
+                      {alb.artist_name ? (
+                        <ArtistLinks
+                          artists={alb.artist_name}
+                          artistIds={alb.artist_id ? [alb.artist_id] : undefined}
+                        />
+                      ) : (
+                        <span>Релиз</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </>
       ) : (
-        /* Full Chart View */
-        <section className="flex flex-col gap-2">
+        /* Full Chart View — unified TrackItemRow */
+        <section className="flex flex-col gap-0.5">
           {chartTracks.map((item, idx) => (
-            <div
+            <TrackItemRow
               key={`${item.track.id}-${idx}`}
-              onClick={() => handlePlayChartTrack(item.track, idx)}
-              className="flex items-center justify-between p-2.5 rounded-lg bg-dark-surface-container-low hover:bg-dark-surface-container cursor-pointer transition-colors"
-            >
-              <div className="flex items-center gap-4 min-w-0">
-                <span className="font-mono text-title-md w-6 text-center tabular-nums text-muted">
-                  {idx + 1}
-                </span>
-                <img
-                  src={formatCoverUrl(item.track.cover_uri, '100x100')}
-                  alt={item.track.title}
-                  className="w-11 h-11 rounded-md object-cover"
-                />
-                <div className="flex flex-col min-w-0">
-                  <span className="font-title text-title-md text-dark-on-surface truncate">
-                    {item.track.title}
-                  </span>
-                  <span className="font-body text-body-sm text-muted truncate">
-                    {item.track.artists.join(', ')}
-                  </span>
-                </div>
-              </div>
-            </div>
+              track={item.track}
+              index={idx}
+              tracks={allChartTracks}
+              rank={item.position || idx + 1}
+              rankShift={item.shift}
+              playbackSource="Чарт"
+            />
           ))}
         </section>
       )}

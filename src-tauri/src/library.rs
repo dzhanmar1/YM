@@ -3,8 +3,8 @@ use anyhow::{anyhow, Result};
 use crate::auth::{get_client, get_token};
 use crate::http::get_http_client;
 use crate::models::{
-    AlbumDto, ArtistDto, ChartTrackDto, LandingDataDto, PersonalPlaylistDto, PlaylistDto,
-    SearchResultsDto, TrackItemDto,
+    AlbumDetailsDto, AlbumDto, ArtistDetailsDto, ArtistDto, ArtistRatingsDto, ChartTrackDto,
+    LandingDataDto, PersonalPlaylistDto, PlaylistDto, SearchResultsDto, TrackItemDto,
 };
 use crate::rotor::parse_track_dto;
 
@@ -15,6 +15,73 @@ pub async fn get_current_uid() -> Result<u64> {
         .account
         .uid
         .ok_or_else(|| anyhow!("UID отсутствует"))
+}
+
+pub fn parse_artist_dto(val: &serde_json::Value) -> Option<ArtistDto> {
+    let id = val["id"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| val["id"].as_u64().map(|n| n.to_string()))?;
+    if id.is_empty() {
+        return None;
+    }
+    let name = val["name"].as_str().unwrap_or("Артист").to_string();
+    let cover_uri = val["cover"]["uri"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| val["ogImage"].as_str().map(|s| s.to_string()));
+    let genres = val["genres"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| g.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(ArtistDto {
+        id,
+        name,
+        cover_uri,
+        genres,
+    })
+}
+
+pub fn parse_album_dto(val: &serde_json::Value) -> Option<AlbumDto> {
+    let id = val["id"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| val["id"].as_u64().map(|n| n.to_string()))?;
+    if id.is_empty() {
+        return None;
+    }
+    let title = val["title"].as_str().unwrap_or("Альбом").to_string();
+    let year = val["year"].as_u64().map(|y| y as u32);
+    let cover_uri = val["coverUri"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| val["ogImage"].as_str().map(|s| s.to_string()));
+    let first_artist = val["artists"].as_array().and_then(|arr| arr.first());
+    let artist_name = first_artist
+        .and_then(|art| art["name"].as_str())
+        .map(|s| s.to_string());
+    let artist_id = first_artist.and_then(|art| {
+        art["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .or_else(|| art["id"].as_u64().map(|n| n.to_string()))
+    });
+    let track_count = val["trackCount"].as_u64().map(|n| n as u32);
+
+    Some(AlbumDto {
+        id,
+        title,
+        year,
+        cover_uri,
+        artist_name,
+        artist_id,
+        track_count,
+    })
 }
 
 pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
@@ -38,7 +105,6 @@ pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
         .cloned()
         .unwrap_or_default();
 
-    // Extract track IDs (first 200 for fast responsiveness)
     let track_ids: Vec<String> = tracks_arr
         .iter()
         .take(200)
@@ -54,7 +120,6 @@ pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
         return Ok(Vec::new());
     }
 
-    // Fetch full track details
     get_tracks_by_ids(&track_ids).await
 }
 
@@ -64,7 +129,6 @@ pub async fn get_tracks_by_ids(ids: &[String]) -> Result<Vec<TrackItemDto>> {
 
     let mut result_tracks = Vec::new();
 
-    // Chunk in batches of 100
     for chunk in ids.chunks(100) {
         let joined_ids = chunk.join(",");
         let url = format!("https://api.music.yandex.net/tracks?track-ids={}", joined_ids);
@@ -131,6 +195,81 @@ pub async fn unlike_track(track_id: &str) -> Result<()> {
     }
 }
 
+pub async fn get_liked_album_ids() -> Result<Vec<String>> {
+    let uid = get_current_uid().await?;
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let url = format!("https://api.music.yandex.net/users/{}/likes/albums", uid);
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+
+    let json: serde_json::Value = resp.json().await?;
+    let arr = json
+        .get("result")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(arr
+        .into_iter()
+        .filter_map(|item| {
+            item["id"]
+                .as_str()
+                .map(|s| s.to_string())
+                .or_else(|| item["id"].as_u64().map(|n| n.to_string()))
+        })
+        .collect())
+}
+
+pub async fn like_album(album_id: &str) -> Result<()> {
+    let uid = get_current_uid().await?;
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let url = format!("https://api.music.yandex.net/users/{}/likes/albums/add?album-id={}", uid, album_id);
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(anyhow!("Ошибка лайка альбома: {}", resp.status()))
+    }
+}
+
+pub async fn unlike_album(album_id: &str) -> Result<()> {
+    let uid = get_current_uid().await?;
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let url = format!("https://api.music.yandex.net/users/{}/likes/albums/{}/remove", uid, album_id);
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(anyhow!("Ошибка снятия лайка альбома: {}", resp.status()))
+    }
+}
+
 pub async fn get_user_playlists() -> Result<Vec<PlaylistDto>> {
     let uid = get_current_uid().await?;
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
@@ -152,7 +291,9 @@ pub async fn get_user_playlists() -> Result<Vec<PlaylistDto>> {
             let kind = p["kind"].as_u64().unwrap_or(0);
             let title = p["title"].as_str().unwrap_or("Плейлист").to_string();
             let track_count = p["trackCount"].as_u64().unwrap_or(0) as u32;
-            let cover_uri = p["cover"]["uri"].as_str().map(|s| s.to_string())
+            let cover_uri = p["cover"]["uri"]
+                .as_str()
+                .map(|s| s.to_string())
                 .or_else(|| p["ogImage"].as_str().map(|s| s.to_string()));
             let owner_name = p["owner"]["name"].as_str().map(|s| s.to_string());
 
@@ -203,6 +344,194 @@ pub async fn get_playlist_tracks_by_owner(owner: &str, kind: u64) -> Result<Vec<
     }
 
     Ok(tracks)
+}
+
+pub async fn get_artist_details(artist_id: &str) -> Result<ArtistDetailsDto> {
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let brief_url = format!("https://api.music.yandex.net/artists/{}/brief-info", artist_id);
+    let mut resp = client
+        .get(&brief_url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        let fallback_url = format!("https://api.music.yandex.net/artists/{}", artist_id);
+        resp = client
+            .get(&fallback_url)
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+            .send()
+            .await?;
+    }
+
+    if !resp.status().is_success() {
+        return Err(anyhow!("Ошибка загрузки артиста: статус {}", resp.status()));
+    }
+
+    let json: serde_json::Value = resp.json().await?;
+    let result = json.get("result").ok_or_else(|| anyhow!("Данные артиста не найдены"))?;
+
+    let artist_val = result.get("artist").unwrap_or(result);
+    let artist = parse_artist_dto(artist_val).unwrap_or_else(|| ArtistDto {
+        id: artist_id.to_string(),
+        name: "Исполнитель".to_string(),
+        cover_uri: None,
+        genres: Vec::new(),
+    });
+
+    let mut popular_tracks = Vec::new();
+    if let Some(arr) = result.get("popularTracks").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(dto) = parse_track_dto(item) {
+                popular_tracks.push(dto);
+            }
+        }
+    }
+
+    if popular_tracks.is_empty() {
+        let tracks_url = format!("https://api.music.yandex.net/artists/{}/tracks?page=0&page-size=20", artist_id);
+        if let Ok(tr_resp) = client
+            .get(&tracks_url)
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+            .send()
+            .await
+        {
+            if tr_resp.status().is_success() {
+                if let Ok(tr_json) = tr_resp.json::<serde_json::Value>().await {
+                    if let Some(arr) = tr_json.get("result").and_then(|r| r.get("tracks")).and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(dto) = parse_track_dto(item) {
+                                popular_tracks.push(dto);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let albums = result
+        .get("albums")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(parse_album_dto).collect())
+        .unwrap_or_default();
+
+    let also_albums = result
+        .get("alsoAlbums")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(parse_album_dto).collect())
+        .unwrap_or_default();
+
+    let similar_artists = result
+        .get("similarArtists")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(parse_artist_dto).collect())
+        .unwrap_or_default();
+
+    let likes_count = artist_val["likesCount"].as_u64().map(|n| n as u32);
+    let ratings = artist_val.get("ratings").and_then(|r| {
+        r["month"].as_u64().map(|m| ArtistRatingsDto {
+            month: m as u32,
+            week: r["week"].as_u64().map(|w| w as u32),
+            day: r["day"].as_u64().map(|d| d as u32),
+        })
+    });
+    let description = artist_val
+        .get("description")
+        .and_then(|d| d["text"].as_str())
+        .map(|s| s.to_string());
+
+    Ok(ArtistDetailsDto {
+        artist,
+        popular_tracks,
+        albums,
+        also_albums,
+        similar_artists,
+        likes_count,
+        ratings,
+        description,
+    })
+}
+
+pub async fn get_album_details(album_id: &str) -> Result<AlbumDetailsDto> {
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let url = format!("https://api.music.yandex.net/albums/{}/with-tracks", album_id);
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Err(anyhow!("Ошибка загрузки альбома: статус {}", resp.status()));
+    }
+
+    let json: serde_json::Value = resp.json().await?;
+    let result = json.get("result").ok_or_else(|| anyhow!("Альбом не найден"))?;
+
+    let album = parse_album_dto(result).unwrap_or_else(|| AlbumDto {
+        id: album_id.to_string(),
+        title: "Альбом".to_string(),
+        year: None,
+        cover_uri: None,
+        artist_name: None,
+        artist_id: None,
+        track_count: None,
+    });
+
+    let artists = result
+        .get("artists")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(parse_artist_dto).collect())
+        .unwrap_or_default();
+
+    let mut tracks = Vec::new();
+    if let Some(volumes) = result.get("volumes").and_then(|v| v.as_array()) {
+        for vol in volumes {
+            if let Some(arr) = vol.as_array() {
+                for item in arr {
+                    if let Some(mut dto) = parse_track_dto(item) {
+                        if dto.album_id.is_none() {
+                            dto.album_id = Some(album.id.clone());
+                        }
+                        if dto.album_title.is_none() {
+                            dto.album_title = Some(album.title.clone());
+                        }
+                        if dto.cover_uri.is_none() {
+                            dto.cover_uri = album.cover_uri.clone();
+                        }
+                        tracks.push(dto);
+                    }
+                }
+            }
+        }
+    }
+
+    let genre = result["genre"].as_str().map(|s| s.to_string());
+    let description = result["description"]
+        .as_str()
+        .or_else(|| result["shortDescription"].as_str())
+        .map(|s| s.to_string());
+    let likes_count = result["likesCount"].as_u64().map(|n| n as u32);
+    let track_count = result["trackCount"].as_u64().map(|n| n as u32).or(Some(tracks.len() as u32));
+
+    Ok(AlbumDetailsDto {
+        album,
+        artists,
+        tracks,
+        genre,
+        description,
+        likes_count,
+        track_count,
+    })
 }
 
 pub async fn get_landing() -> Result<LandingDataDto> {
@@ -348,27 +677,8 @@ pub async fn get_landing() -> Result<LandingDataDto> {
                             album_ids.push(id_num.to_string());
                         } else if let Some(id_str) = item.as_str() {
                             album_ids.push(id_str.to_string());
-                        } else if item.is_object() {
-                            let id = item["id"].as_str().map(|s| s.to_string())
-                                .or_else(|| item["id"].as_u64().map(|n| n.to_string()))
-                                .unwrap_or_default();
-                            if !id.is_empty() {
-                                let title = item["title"].as_str().unwrap_or("Альбом").to_string();
-                                let year = item["year"].as_u64().map(|n| n as u32);
-                                let cover_uri = item["coverUri"].as_str().map(|s| s.to_string());
-                                let artist_name = item["artists"]
-                                    .as_array()
-                                    .and_then(|arr| arr.first())
-                                    .and_then(|a| a["name"].as_str())
-                                    .map(|s| s.to_string());
-                                new_releases.push(AlbumDto {
-                                    id,
-                                    title,
-                                    year,
-                                    cover_uri,
-                                    artist_name,
-                                });
-                            }
+                        } else if let Some(dto) = parse_album_dto(item) {
+                            new_releases.push(dto);
                         }
                     }
 
@@ -386,27 +696,9 @@ pub async fn get_landing() -> Result<LandingDataDto> {
                                 if let Ok(alb_json) = alb_resp.json::<serde_json::Value>().await {
                                     if let Some(albs) = alb_json.get("result").and_then(|r| r.as_array()) {
                                         for alb in albs {
-                                            let id = alb["id"].as_str().map(|s| s.to_string())
-                                                .or_else(|| alb["id"].as_u64().map(|n| n.to_string()))
-                                                .unwrap_or_default();
-                                            if id.is_empty() {
-                                                continue;
+                                            if let Some(dto) = parse_album_dto(alb) {
+                                                new_releases.push(dto);
                                             }
-                                            let title = alb["title"].as_str().unwrap_or("Альбом").to_string();
-                                            let year = alb["year"].as_u64().map(|n| n as u32);
-                                            let cover_uri = alb["coverUri"].as_str().map(|s| s.to_string());
-                                            let artist_name = alb["artists"]
-                                                .as_array()
-                                                .and_then(|arr| arr.first())
-                                                .and_then(|a| a["name"].as_str())
-                                                .map(|s| s.to_string());
-                                            new_releases.push(AlbumDto {
-                                                id,
-                                                title,
-                                                year,
-                                                cover_uri,
-                                                artist_name,
-                                            });
                                         }
                                     }
                                 }
@@ -456,38 +748,18 @@ pub async fn search_music(query: &str) -> Result<SearchResultsDto> {
     let mut artists = Vec::new();
     if let Some(artists_arr) = result.get("artists").and_then(|a| a.get("results")).and_then(|r| r.as_array()) {
         for a in artists_arr {
-            let id = a["id"].as_str().map(|s| s.to_string())
-                .or_else(|| a["id"].as_u64().map(|n| n.to_string()))
-                .unwrap_or_default();
-            let name = a["name"].as_str().unwrap_or("Артист").to_string();
-            let cover_uri = a["cover"]["uri"].as_str().map(|s| s.to_string())
-                .or_else(|| a["ogImage"].as_str().map(|s| s.to_string()));
-            let genres = a["genres"]
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|g| g.as_str().map(|s| s.to_string())).collect())
-                .unwrap_or_default();
-
-            artists.push(ArtistDto { id, name, cover_uri, genres });
+            if let Some(dto) = parse_artist_dto(a) {
+                artists.push(dto);
+            }
         }
     }
 
     let mut albums = Vec::new();
     if let Some(albums_arr) = result.get("albums").and_then(|a| a.get("results")).and_then(|r| r.as_array()) {
         for alb in albums_arr {
-            let id = alb["id"].as_str().map(|s| s.to_string())
-                .or_else(|| alb["id"].as_u64().map(|n| n.to_string()))
-                .unwrap_or_default();
-            let title = alb["title"].as_str().unwrap_or("Альбом").to_string();
-            let year = alb["year"].as_u64().map(|y| y as u32);
-            let cover_uri = alb["coverUri"].as_str().map(|s| s.to_string())
-                .or_else(|| alb["ogImage"].as_str().map(|s| s.to_string()));
-            let artist_name = alb["artists"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|art| art["name"].as_str())
-                .map(|s| s.to_string());
-
-            albums.push(AlbumDto { id, title, year, cover_uri, artist_name });
+            if let Some(dto) = parse_album_dto(alb) {
+                albums.push(dto);
+            }
         }
     }
 

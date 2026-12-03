@@ -1,5 +1,4 @@
-/* ── Modern Sleek Mini Player CSS ────────────────────────────────────── */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+/* ── YM Aura v2 Mini Player CSS ────────────────────────────────────────── */
 
 *, *::before, *::after {
   box-sizing: border-box;
@@ -10,18 +9,19 @@
 }
 
 :root {
-  --bg-primary: #0a0a0a;
-  --bg-card: #121212;
-  --bg-elevated: #181818;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --border-bright: rgba(255, 255, 255, 0.25);
-  --text-white: #ffffff;
-  --text-muted: #888888;
-  --text-dim: #555555;
-  --accent-white: #ffffff;
+  --bg-primary: #10131C;
+  --bg-card: #181B24;
+  --bg-elevated: #272A33;
+  --border-subtle: rgba(45, 48, 58, 0.7);
+  --border-strong: rgba(45, 48, 58, 0.95);
+  --border-bright: rgba(158, 163, 184, 0.3);
+  --text-white: #E0E2EF;
+  --text-muted: #9EA3B8;
+  --text-dim: #53586E;
+  --accent-white: #E0E2EF;
   --accent-cyan: #2bf0ff;
-  --accent-red: #a3021a;
+  --accent-red: #FF3B5C;
+  --font-display: 'Manrope', 'Inter', sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -82,7 +82,7 @@ html, body {
 .mp-cover-ambient {
   position: absolute;
   inset: -4px;
-  background: radial-gradient(circle, rgba(163, 2, 26, 0.25) 0%, transparent 75%);
+  background: radial-gradient(circle, rgba(255, 59, 92, 0.24) 0%, transparent 75%);
   border-radius: 10px;
   pointer-events: none;
 }
@@ -574,10 +574,10 @@ html, body {
   transition: background 0.1s;
 }
 .mp-queue-item:hover {
-  background: #141414;
+  background: #1C1F29;
 }
 .mp-queue-item.active {
-  background: #181818;
+  background: #272A33;
 }
 .mp-queue-idx {
   font-family: var(--font-mono);

@@ -1,13 +1,13 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   ChevronDown,
-  ChevronLeft,
   Play,
   Pause,
   SkipBack,
   SkipForward,
   Shuffle,
   Repeat,
+  Repeat1,
   Heart,
   Sliders,
   Minimize2,
@@ -19,54 +19,77 @@ import {
   Headphones,
   Maximize2,
   ListMusic,
+  Airplay,
+  Loader2,
 } from 'lucide-react';
 import { useWindowStore } from '../store/windowStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLyricsStore } from '../store/lyricsStore';
 import { useEqualizerStore } from '../store/equalizerStore';
+import { useNavigationStore } from '../store/navigationStore';
 import { useIsMobile } from '../hooks/useIsMobile';
+import * as api from '../api';
 import { AmbientBackgroundVisualizer } from './AmbientBackgroundVisualizer';
 import { LyricsModal } from './LyricsModal';
 import { MobileQueueModal } from './mobile/MobileQueueModal';
 import { DynamicTrackWaveform } from './DynamicTrackWaveform';
+import { ArtistLinks } from './ArtistLinks';
 import { formatCoverUrl, formatDuration } from '../types';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { triggerHaptic } from '../utils/haptics';
+import { supportsAirPlay, triggerAirPlayPicker } from '../utils/audioBridge';
 
 export function ImmersiveNowPlaying() {
   const isMobile = useIsMobile();
-  const { nowPlayingOpen, studioPlayerOpen, setNowPlayingOpen } = useWindowStore();
+  const nowPlayingOpen = useWindowStore((s) => s.nowPlayingOpen);
+  const studioPlayerOpen = useWindowStore((s) => s.studioPlayerOpen);
+  const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
   const isOpen = nowPlayingOpen || studioPlayerOpen;
 
-  const {
-    currentTrack,
-    isPlaying,
-    currentTime,
-    duration,
-    shuffle,
-    repeat,
-    volume,
-    isMuted,
-    togglePlay,
-    playNext,
-    playPrev,
-    seek,
-    toggleShuffle,
-    toggleRepeat,
-    toggleLike,
-    isLiked,
-    setVolume,
-    toggleMute,
-    waveMode,
-    queue,
-    queueIndex,
-    playTrack,
-  } = usePlayerStore();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const repeat = usePlayerStore((s) => s.repeat);
+  const volume = usePlayerStore((s) => s.volume);
+  const isMuted = usePlayerStore((s) => s.isMuted);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const playbackSource = usePlayerStore((s) => s.playbackSource);
+  const streamMeta = usePlayerStore((s) => s.streamMeta);
+  const queue = usePlayerStore((s) => s.queue);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const likedIds = usePlayerStore((s) => s.likedIds);
 
-  const { lyrics, activeLineIndex } = useLyricsStore();
-  const { setModalOpen: setEqOpen } = useEqualizerStore();
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const playPrev = usePlayerStore((s) => s.playPrev);
+  const seek = usePlayerStore((s) => s.seek);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const toggleRepeat = usePlayerStore((s) => s.toggleRepeat);
+  const toggleLike = usePlayerStore((s) => s.toggleLike);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+
+  const lyrics = useLyricsStore((s) => s.lyrics);
+  const lyricsLoading = useLyricsStore((s) => s.isLoading);
+  const activeLineIndex = useLyricsStore((s) => s.activeLineIndex);
+  const setEqOpen = useEqualizerStore((s) => s.setModalOpen);
+  const openAlbum = useNavigationStore((s) => s.openAlbum);
 
   const [mobileTab, setMobileTab] = useState<'player' | 'lyrics' | 'queue'>('player');
+  const [desktopRightTab, setDesktopRightTab] = useState<'lyrics' | 'queue'>('lyrics');
+  const [audioDevice, setAudioDevice] = useState<string | null>(null);
+  const canUseAirPlay = supportsAirPlay();
+
+  useEffect(() => {
+    if (!isOpen || !isTauri()) return;
+    api
+      .getAudioOutputDevice()
+      .then((dev) => setAudioDevice(dev))
+      .catch(() => setAudioDevice(null));
+  }, [isOpen, currentTrack?.id]);
 
   const activeLineRef = useRef<HTMLDivElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -88,7 +111,15 @@ export function ImmersiveNowPlaying() {
     ? formatCoverUrl(currentTrack.cover_uri, '600x600')
     : null;
 
-  const trackLiked = currentTrack ? isLiked(currentTrack.id) : false;
+  const trackLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
+
+  const isLossless = Boolean(streamMeta && streamMeta.codec.toLowerCase().includes('flac'));
+  const qualityBadgeLabel = streamMeta
+    ? isLossless
+      ? 'FLAC · LOSSLESS'
+      : `${streamMeta.codec.toUpperCase()} · ${streamMeta.bitrate}`
+    : 'MP3 · 320';
+  const sourceLabel = audioDevice || playbackSource || (waveMode ? 'Моя волна' : 'YM');
 
   const calculateScrubRatio = useCallback((clientX: number) => {
     if (!scrubberRef.current) return 0;
@@ -262,7 +293,7 @@ export function ImmersiveNowPlaying() {
       }, 200);
     } else {
       if (mobilePlayerRef.current) {
-        mobilePlayerRef.current.style.transition = 'transform 0.28s cubic-bezier(0.18, 0.89, 0.32, 1.15), border-radius 0.24s';
+        mobilePlayerRef.current.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.24s';
         mobilePlayerRef.current.style.transform = 'translate3d(0, 0, 0) scale(1)';
         mobilePlayerRef.current.style.borderRadius = '0px';
       }
@@ -396,7 +427,7 @@ export function ImmersiveNowPlaying() {
 
           requestAnimationFrame(() => {
             if (coverStageRef.current) {
-              coverStageRef.current.style.transition = 'transform 0.28s cubic-bezier(0.18, 0.89, 0.32, 1.15), opacity 0.24s';
+              coverStageRef.current.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s';
               coverStageRef.current.style.transform = 'translate3d(0, 0, 0) rotateZ(0deg)';
               coverStageRef.current.style.opacity = '1';
             }
@@ -406,7 +437,7 @@ export function ImmersiveNowPlaying() {
     } else {
       // Snap back to center
       if (coverStageRef.current) {
-        coverStageRef.current.style.transition = 'transform 0.26s cubic-bezier(0.18, 0.89, 0.32, 1.15), opacity 0.2s';
+        coverStageRef.current.style.transition = 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s';
         coverStageRef.current.style.transform = 'translate3d(0, 0, 0) rotateZ(0deg)';
         coverStageRef.current.style.opacity = '1';
       }
@@ -423,7 +454,7 @@ export function ImmersiveNowPlaying() {
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: '#070707',
+        backgroundColor: '#10131C',
         zIndex: 90,
         display: 'flex',
         flexDirection: 'column',
@@ -431,12 +462,10 @@ export function ImmersiveNowPlaying() {
         height: '100%',
         width: '100%',
         animation: 'slideUpNowPlaying 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
-        paddingTop: 'var(--sat)',
-        paddingBottom: 'var(--sab)',
       }}
     >
       {/* Dynamic Ambient Background Visualizer */}
-      <AmbientBackgroundVisualizer coverUrl={coverUrl} accentColor="#a3021a" opacity={0.65} />
+      <AmbientBackgroundVisualizer coverUrl={coverUrl} accentColor="#FF3B5C" opacity={0.65} />
 
       {/* MOBILE NOW PLAYING: YM Aura v2 Immersive Player & Lyrics */}
       {isMobile ? (
@@ -447,7 +476,7 @@ export function ImmersiveNowPlaying() {
         ) : (
           <div
             ref={mobilePlayerRef}
-            className="h-full w-full max-w-lg mx-auto flex flex-col justify-between relative overflow-hidden px-page-margin pt-gutter-md pb-gutter-xl select-none touch-pan-y"
+            className="h-full w-full max-w-lg mx-auto flex flex-col justify-between relative overflow-hidden px-page-margin pt-[calc(10px+var(--sat,0px))] pb-[calc(18px+var(--sab,0px))] select-none touch-pan-y"
             onTouchStart={handleMobileTouchStart}
             onTouchMove={handleMobileTouchMove}
             onTouchEnd={handleMobileTouchEnd}
@@ -456,7 +485,7 @@ export function ImmersiveNowPlaying() {
             {/* Ambient Cover Glow */}
             <div className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-96 h-96 rounded-full bg-accent opacity-15 blur-3xl" />
 
-            {/* Minimal Top: Swipe-down Handle + Output Pill */}
+            {/* Minimal Top: Swipe-down Handle + Real Playback Source & Stream Codec Pill */}
             <header className="relative z-10 flex flex-col items-center gap-gutter-md shrink-0">
               <button
                 type="button"
@@ -467,15 +496,36 @@ export function ImmersiveNowPlaying() {
                 <span className="block w-10 h-1 rounded-full bg-dark-outline-variant hover:bg-muted transition-colors" />
               </button>
 
-              <div className="w-full flex items-center justify-between">
-                <div className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant">
-                  <Headphones size={14} className="text-accent" />
-                  <span className="font-label text-label-sm text-dark-on-surface">Наушники</span>
+              <div className="w-full flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-dark-surface-container-low border border-dark-outline-variant min-w-0 max-w-[55%]">
+                  <Radio size={13} className="text-accent shrink-0" />
+                  <span className="font-label text-label-sm text-dark-on-surface truncate">
+                    {playbackSource || (waveMode ? 'Моя волна' : 'YM')}
+                  </span>
                 </div>
 
-                <span className="font-mono text-label-sm text-muted px-gutter-sm py-gutter-xs rounded-full bg-dark-surface-container-low border border-dark-outline-variant">
-                  LOSSLESS
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {canUseAirPlay && (
+                    <button
+                      type="button"
+                      onClick={triggerAirPlayPicker}
+                      aria-label="Выбор устройства AirPlay"
+                      title="Выбор устройства вывода (AirPlay)"
+                      className="w-8 h-8 rounded-full bg-dark-surface-container-low border border-dark-outline-variant flex items-center justify-center text-dark-on-surface hover:text-accent transition-colors"
+                    >
+                      <Airplay size={14} />
+                    </button>
+                  )}
+                  <span
+                    className={`font-mono text-[11px] px-2.5 py-1 rounded-full border ${
+                      isLossless
+                        ? 'text-accent bg-accent/15 border-accent/40 font-semibold'
+                        : 'text-muted bg-dark-surface-container-low border-dark-outline-variant'
+                    }`}
+                  >
+                    {qualityBadgeLabel}
+                  </span>
+                </div>
               </div>
             </header>
 
@@ -504,15 +554,23 @@ export function ImmersiveNowPlaying() {
                 )}
               </div>
 
-              {/* Track Title & Artist + Heart */}
+              {/* Track Title & Clickable Artist + Heart */}
               <div className="flex items-center justify-between gap-gutter-md">
                 <div className="flex flex-col gap-gutter-xs min-w-0">
                   <h1 className="font-display text-headline-lg text-dark-on-surface truncate">
                     {currentTrack?.title || 'Нет трека'}
                   </h1>
-                  <p className="font-body text-title-md text-muted truncate">
-                    {currentTrack?.artists.join(', ') || '—'}
-                  </p>
+                  <div className="font-body text-title-md text-muted truncate">
+                    {currentTrack ? (
+                      <ArtistLinks
+                        artists={currentTrack.artists}
+                        artistIds={currentTrack.artist_ids}
+                        onNavigate={() => setNowPlayingOpen(false)}
+                      />
+                    ) : (
+                      '—'
+                    )}
+                  </div>
                 </div>
 
                 {currentTrack && (
@@ -623,7 +681,7 @@ export function ImmersiveNowPlaying() {
                     repeat !== 'off' ? 'text-accent' : 'text-muted hover:text-dark-on-surface'
                   }`}
                 >
-                  <Repeat size={20} />
+                  {repeat === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
                 </button>
               </div>
 
@@ -674,78 +732,41 @@ export function ImmersiveNowPlaying() {
         )
       ) : (
         <>
-          {/* DESKTOP TOP HEADER */}
-          <div
-            style={{
-              height: 54,
-              padding: '0 24px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              zIndex: 10,
-              flexShrink: 0,
-              borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
-              backdropFilter: 'blur(20px)',
-              backgroundColor: 'rgba(10, 10, 10, 0.4)',
-            }}
-          >
+          {/* DESKTOP TOP HEADER (YM Aura v2) */}
+          <div className="h-14 px-6 flex items-center justify-between z-10 shrink-0 border-b border-dark-outline-variant/60 backdrop-blur-xl bg-dark-surface/75">
             <button
+              type="button"
               onClick={() => setNowPlayingOpen(false)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '7px 12px',
-                borderRadius: 8,
-                backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                border: 'none',
-                color: '#ffffff',
-                fontSize: 13,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-dark-surface-container border border-dark-outline-variant text-dark-on-surface text-xs font-semibold hover:bg-dark-surface-container-high transition-colors cursor-pointer"
             >
-              <ChevronDown size={18} />
+              <ChevronDown size={16} />
               <span>Свернуть</span>
             </button>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <div
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  backgroundColor: '#a3021a',
-                  boxShadow: '0 0 10px #a3021a',
-                }}
-              />
+            <div className="flex items-center gap-3">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-dark-surface-container border border-dark-outline-variant">
+                <span className="w-1.5 h-1.5 rounded-full bg-accent shadow-[0_0_10px_#FF3B5C]" />
+                {audioDevice && <Headphones size={13} className="text-dark-on-surface-variant" />}
+                <span className="font-label text-[11px] font-semibold uppercase tracking-wider text-dark-on-surface-variant">
+                  {sourceLabel}
+                </span>
+              </div>
               <span
-                style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: 'rgba(255, 255, 255, 0.7)',
-                  letterSpacing: '0.04em',
-                }}
+                className={`font-mono text-[11px] px-2.5 py-1 rounded-full border ${
+                  isLossless
+                    ? 'text-accent bg-accent/15 border-accent/40 font-semibold'
+                    : 'text-dark-on-surface-variant bg-dark-surface-container border-dark-outline-variant'
+                }`}
               >
-                {waveMode ? 'МОЯ ВОЛНА' : 'СЕЙЧАС ИГРАЕТ'}
+                {qualityBadgeLabel}
               </span>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setEqOpen(true)}
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 8,
-                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                  border: 'none',
-                  color: '#ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                }}
+                className="w-9 h-9 rounded-xl bg-dark-surface-container border border-dark-outline-variant text-dark-on-surface flex items-center justify-center hover:bg-dark-surface-container-high hover:text-accent transition-colors cursor-pointer"
                 title="Эквалайзер"
               >
                 <Sliders size={15} />
@@ -753,22 +774,12 @@ export function ImmersiveNowPlaying() {
 
               {isTauri() && (
                 <button
+                  type="button"
                   onClick={async () => {
                     setNowPlayingOpen(false);
                     await invoke('cmd_show_mini_player').catch(() => {});
                   }}
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 8,
-                    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                    border: 'none',
-                    color: '#ffffff',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
+                  className="w-9 h-9 rounded-xl bg-dark-surface-container border border-dark-outline-variant text-dark-on-surface flex items-center justify-center hover:bg-dark-surface-container-high hover:text-accent transition-colors cursor-pointer"
                   title="Мини-плеер"
                 >
                   <Minimize2 size={15} />
@@ -776,424 +787,295 @@ export function ImmersiveNowPlaying() {
               )}
             </div>
           </div>
-        /* DESKTOP 2-COLUMN VIEW */
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: 'grid',
-            gridTemplateColumns: 'minmax(300px, 420px) minmax(340px, 1fr)',
-            gap: 40,
-            padding: '24px 50px 32px',
-            zIndex: 10,
-            overflow: 'hidden',
-            maxWidth: 1300,
-            margin: '0 auto',
-            width: '100%',
-            alignItems: 'center',
-          }}
-        >
-          {/* LEFT COLUMN: Artwork + Meta + Transport Controls */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              width: '100%',
-              maxHeight: '100%',
-              overflow: 'hidden',
-              justifyContent: 'center',
-            }}
-          >
-            {/* Album Cover Card */}
-            <div
-              style={{
-                width: 'min(280px, 32vh)',
-                aspectRatio: '1',
-                borderRadius: 14,
-                overflow: 'hidden',
-                backgroundColor: '#121212',
-                boxShadow: '0 16px 48px rgba(0, 0, 0, 0.75)',
-                position: 'relative',
-                marginBottom: 20,
-                flexShrink: 0,
-              }}
-            >
-              {coverUrl ? (
-                <img
-                  src={coverUrl}
-                  alt=""
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              ) : (
-                <div
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Disc size={56} color="#444" />
-                </div>
-              )}
-            </div>
 
-            {/* Track Meta & Like */}
-            <div
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 16,
-              }}
-            >
-              <div style={{ overflow: 'hidden', minWidth: 0, flex: 1, marginRight: 12 }}>
-                <div
-                  style={{
-                    fontSize: 18,
-                    fontWeight: 800,
-                    color: '#ffffff',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    marginBottom: 3,
-                  }}
-                  title={currentTrack?.title}
-                >
-                  {currentTrack?.title || 'Музыка не воспроизводится'}
-                </div>
-                <div
-                  style={{
-                    fontSize: 14,
-                    color: 'rgba(255, 255, 255, 0.65)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {currentTrack?.artists.join(', ') || 'Выберите трек'}
-                </div>
-              </div>
-
-              {currentTrack && (
-                <button
-                  onClick={() => toggleLike(currentTrack)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    padding: 6,
-                    color: trackLiked ? '#a3021a' : '#888888',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                    transition: 'transform 0.12s ease',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.15)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-                  title={trackLiked ? 'В любимых' : 'Добавить в любимые'}
-                >
-                  <Heart
-                    size={22}
-                    fill={trackLiked ? '#a3021a' : 'transparent'}
-                    color={trackLiked ? '#a3021a' : 'currentColor'}
-                  />
-                </button>
-              )}
-            </div>
-
-            {/* Scrubber Progress Bar */}
-            <div style={{ width: '100%', marginBottom: 16 }}>
-              <div
-                ref={scrubberRef}
-                onMouseDown={handleScrubberMouseDown}
-                style={{
-                  width: '100%',
-                  height: 16,
-                  display: 'flex',
-                  alignItems: 'center',
-                  cursor: 'pointer',
-                  position: 'relative',
-                }}
-              >
-                <div
-                  style={{
-                    width: '100%',
-                    height: 4,
-                    backgroundColor: 'rgba(255, 255, 255, 0.15)',
-                    borderRadius: 2,
-                    position: 'relative',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <div
-                    style={{
-                      width: `${displayedPercent}%`,
-                      height: '100%',
-                      backgroundColor: '#ffffff',
-                      borderRadius: 2,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 11,
-                  color: 'rgba(255, 255, 255, 0.5)',
-                }}
-              >
-                <span>{formatDuration(currentTime * 1000)}</span>
-                <span>{formatDuration(duration * 1000)}</span>
-              </div>
-            </div>
-
-            {/* Primary Transport Controls */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 20, marginBottom: 16 }}>
-              <button
-                onClick={toggleShuffle}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: shuffle ? '#ffffff' : 'rgba(255, 255, 255, 0.35)',
-                  cursor: 'pointer',
-                  padding: 4,
-                }}
-                title="Перемешать"
-              >
-                <Shuffle size={16} />
-              </button>
-
-              <button
-                onClick={playPrev}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#ffffff',
-                  cursor: 'pointer',
-                  padding: 4,
-                }}
-                title="Предыдущий трек"
-              >
-                <SkipBack size={22} />
-              </button>
-
-              {/* Play/Pause Button */}
-              <button
-                onClick={togglePlay}
-                style={{
-                  width: 50,
-                  height: 50,
-                  borderRadius: '50%',
-                  backgroundColor: '#ffffff',
-                  color: '#000000',
-                  border: 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  boxShadow: '0 6px 20px rgba(255, 255, 255, 0.25)',
-                  transition: 'transform 0.12s ease',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.06)')}
-                onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-                title={isPlaying ? 'Пауза' : 'Воспроизведение'}
-              >
-                {isPlaying ? (
-                  <div style={{ display: 'flex', gap: 3 }}>
-                    <div
-                      style={{
-                        width: 3.5,
-                        height: 16,
-                        backgroundColor: '#000000',
-                        borderRadius: 1,
-                      }}
-                    />
-                    <div
-                      style={{
-                        width: 3.5,
-                        height: 16,
-                        backgroundColor: '#000000',
-                        borderRadius: 1,
-                      }}
-                    />
-                  </div>
+          {/* DESKTOP 2-COLUMN VIEW */}
+          <div className="flex-1 min-h-0 grid grid-cols-[minmax(320px,440px)_minmax(340px,1fr)] gap-10 px-12 py-7 z-10 overflow-hidden max-w-7xl mx-auto w-full items-center">
+            {/* LEFT COLUMN: Artwork + Meta + Transport Controls */}
+            <div className="flex flex-col items-center w-full max-h-full overflow-hidden justify-center">
+              {/* Album Cover Card */}
+              <div className="w-[min(300px,36vh)] aspect-square rounded-2xl overflow-hidden bg-dark-surface-container shadow-2xl border border-white/10 relative mb-5 shrink-0">
+                {coverUrl ? (
+                  <img src={coverUrl} alt={currentTrack?.title || ''} className="w-full h-full object-cover" />
                 ) : (
-                  <Play size={20} fill="#000000" style={{ marginLeft: 2 }} />
-                )}
-              </button>
-
-              <button
-                onClick={playNext}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#ffffff',
-                  cursor: 'pointer',
-                  padding: 4,
-                }}
-                title="Следующий трек"
-              >
-                <SkipForward size={22} />
-              </button>
-
-              <button
-                onClick={toggleRepeat}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: repeat !== 'off' ? '#ffffff' : 'rgba(255, 255, 255, 0.35)',
-                  cursor: 'pointer',
-                  padding: 4,
-                }}
-                title="Повтор"
-              >
-                <Repeat size={16} />
-              </button>
-            </div>
-
-            {/* Volume Slider */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                width: '100%',
-                maxWidth: 240,
-              }}
-            >
-              <button
-                onClick={toggleMute}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'rgba(255, 255, 255, 0.6)',
-                  cursor: 'pointer',
-                  padding: 2,
-                  display: 'flex',
-                  alignItems: 'center',
-                }}
-              >
-                {isMuted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => setVolume(parseFloat(e.target.value))}
-                style={{
-                  flex: 1,
-                  accentColor: '#ffffff',
-                  cursor: 'pointer',
-                  height: 4,
-                }}
-              />
-            </div>
-          </div>
-
-          {/* RIGHT COLUMN: Synchronized Karaoke Lyrics */}
-          <div
-            style={{
-              height: '100%',
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              backgroundColor: 'rgba(255, 255, 255, 0.04)',
-              borderRadius: 16,
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              backdropFilter: 'blur(16px)',
-              padding: '24px 32px',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                marginBottom: 18,
-                flexShrink: 0,
-              }}
-            >
-              <Mic2 size={15} color="#a3021a" />
-              <span style={{ fontSize: 13, fontWeight: 700, color: '#ffffff' }}>Текст песни</span>
-            </div>
-
-            <div
-              ref={lyricsContainerRef}
-              style={{
-                flex: 1,
-                minHeight: 0,
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 18,
-                paddingRight: 8,
-              }}
-            >
-              {lyrics && lyrics.lines && lyrics.lines.length > 0 ? (
-                lyrics.lines.map((line, idx) => {
-                  const isActive = idx === activeLineIndex;
-                  const isPast = idx < activeLineIndex;
-                  return (
-                    <div
-                      key={idx}
-                      ref={isActive ? activeLineRef : null}
-                      onClick={() => {
-                        if (line.time_ms !== undefined) seek(line.time_ms / 1000);
-                      }}
-                      style={{
-                        cursor: 'pointer',
-                        fontSize: isActive ? 22 : 16,
-                        fontWeight: isActive ? 800 : 500,
-                        color: isActive
-                          ? '#ffffff'
-                          : isPast
-                          ? 'rgba(255, 255, 255, 0.45)'
-                          : 'rgba(255, 255, 255, 0.22)',
-                        lineHeight: 1.4,
-                        transition: 'all 0.18s ease',
-                        padding: '4px 8px',
-                        borderRadius: 8,
-                        backgroundColor: isActive ? 'rgba(163, 2, 26, 0.2)' : 'transparent',
-                      }}
-                    >
-                      {line.text}
-                    </div>
-                  );
-                })
-              ) : (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    height: '100%',
-                    color: 'rgba(255, 255, 255, 0.4)',
-                    textAlign: 'center',
-                  }}
-                >
-                  <Mic2 size={32} color="rgba(255, 255, 255, 0.2)" style={{ marginBottom: 12 }} />
-                  <div style={{ fontSize: 15, fontWeight: 700, color: '#ffffff', marginBottom: 4 }}>
-                    Текст пока не добавлен
+                  <div className="w-full h-full flex items-center justify-center text-dark-on-surface-variant">
+                    <Disc size={56} />
                   </div>
-                  <p style={{ fontSize: 13, maxWidth: 280, margin: 0 }}>
-                    Для этой композиции синхронизированные караоке-строки отсутствуют.
-                  </p>
+                )}
+              </div>
+
+              {/* Track Meta & Like */}
+              <div className="w-full flex items-center justify-between gap-3 mb-4">
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="font-display text-lg font-extrabold text-dark-on-surface truncate"
+                    title={currentTrack?.title}
+                  >
+                    {currentTrack?.title || 'Музыка не воспроизводится'}
+                  </div>
+                  <div className="text-sm text-dark-on-surface-variant truncate mt-0.5 flex items-center gap-1.5">
+                    {currentTrack ? (
+                      <>
+                        <ArtistLinks
+                          artists={currentTrack.artists}
+                          artistIds={currentTrack.artist_ids}
+                          onNavigate={() => setNowPlayingOpen(false)}
+                        />
+                        {currentTrack.album_id && currentTrack.album_title && (
+                          <>
+                            <span className="opacity-50">·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNowPlayingOpen(false);
+                                openAlbum(currentTrack.album_id!, currentTrack.album_title);
+                              }}
+                              className="hover:text-dark-on-surface hover:underline truncate cursor-pointer"
+                            >
+                              {currentTrack.album_title}
+                            </button>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      'Выберите трек'
+                    )}
+                  </div>
+                </div>
+
+                {currentTrack && (
+                  <button
+                    type="button"
+                    onClick={() => toggleLike(currentTrack)}
+                    className={`p-2 rounded-full transition-transform hover:scale-110 cursor-pointer shrink-0 ${
+                      trackLiked ? 'text-accent' : 'text-dark-on-surface-variant hover:text-dark-on-surface'
+                    }`}
+                    title={trackLiked ? 'В любимых' : 'Добавить в любимые'}
+                  >
+                    <Heart size={22} fill={trackLiked ? 'currentColor' : 'none'} />
+                  </button>
+                )}
+              </div>
+
+              {/* Scrubber Progress Bar */}
+              <div className="w-full mb-4">
+                <div
+                  ref={scrubberRef}
+                  onMouseDown={handleScrubberMouseDown}
+                  className="w-full h-4 flex items-center cursor-pointer relative group"
+                >
+                  <div className="w-full h-1.5 bg-white/15 rounded-full relative overflow-hidden">
+                    <div
+                      className="h-full bg-accent rounded-full shadow-[0_0_10px_rgba(255,59,92,0.5)]"
+                      style={{ width: `${displayedPercent}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-between font-mono text-[11px] text-dark-on-surface-variant tabular-nums">
+                  <span>{formatDuration(currentTime * 1000)}</span>
+                  <span>{formatDuration(duration * 1000)}</span>
+                </div>
+              </div>
+
+              {/* Primary Transport Controls */}
+              <div className="flex items-center gap-5 mb-4">
+                <button
+                  type="button"
+                  onClick={toggleShuffle}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    shuffle ? 'text-accent' : 'text-dark-on-surface-variant hover:text-dark-on-surface'
+                  }`}
+                  title="Перемешать"
+                >
+                  <Shuffle size={17} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={playPrev}
+                  className="p-1.5 text-dark-on-surface hover:text-accent transition-colors cursor-pointer"
+                  title="Предыдущий трек"
+                >
+                  <SkipBack size={22} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={togglePlay}
+                  className="w-12 h-12 rounded-full bg-accent hover:bg-accent-hover text-white flex items-center justify-center shadow-lg shadow-accent/30 hover:scale-105 active:scale-95 transition-all cursor-pointer"
+                  title={isPlaying ? 'Пауза' : 'Воспроизведение'}
+                >
+                  {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" className="ml-0.5" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={playNext}
+                  className="p-1.5 text-dark-on-surface hover:text-accent transition-colors cursor-pointer"
+                  title="Следующий трек"
+                >
+                  <SkipForward size={22} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleRepeat}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    repeat !== 'off' ? 'text-accent' : 'text-dark-on-surface-variant hover:text-dark-on-surface'
+                  }`}
+                  title="Повтор"
+                >
+                  {repeat === 'one' ? <Repeat1 size={17} /> : <Repeat size={17} />}
+                </button>
+              </div>
+
+              {/* Volume Slider */}
+              <div className="flex items-center gap-2.5 w-full max-w-[240px]">
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="p-1 text-dark-on-surface-variant hover:text-dark-on-surface flex items-center cursor-pointer"
+                >
+                  {isMuted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => setVolume(parseFloat(e.target.value))}
+                  className="flex-1 accent-[#FF3B5C] cursor-pointer h-1"
+                />
+              </div>
+            </div>
+
+            {/* RIGHT COLUMN: Synchronized Lyrics / Queue Tabs */}
+            <div className="h-full min-h-0 flex flex-col bg-dark-surface-container/70 rounded-2xl border border-dark-outline-variant/80 backdrop-blur-xl p-6 overflow-hidden">
+              <div className="flex items-center justify-between gap-3 mb-4 shrink-0 border-b border-dark-outline-variant/50 pb-3">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightTab('lyrics')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      desktopRightTab === 'lyrics'
+                        ? 'bg-accent text-white'
+                        : 'text-dark-on-surface-variant hover:text-dark-on-surface'
+                    }`}
+                  >
+                    <Mic2 size={14} />
+                    <span>Текст песни</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightTab('queue')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      desktopRightTab === 'queue'
+                        ? 'bg-accent text-white'
+                        : 'text-dark-on-surface-variant hover:text-dark-on-surface'
+                    }`}
+                  >
+                    <ListMusic size={14} />
+                    <span>Очередь ({queue.length})</span>
+                  </button>
+                </div>
+
+                {desktopRightTab === 'lyrics' && lyrics && !lyrics.is_synced && lyrics.lines.length > 0 && (
+                  <span className="text-[11px] text-dark-on-surface-variant bg-dark-surface-container-highest px-2.5 py-0.5 rounded-full">
+                    Без синхронизации
+                  </span>
+                )}
+              </div>
+
+              {desktopRightTab === 'lyrics' ? (
+                <div
+                  ref={lyricsContainerRef}
+                  className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-4 pr-2"
+                >
+                  {lyricsLoading ? (
+                    <div className="flex flex-col items-center justify-center h-full gap-3 text-dark-on-surface-variant">
+                      <Loader2 size={24} className="animate-spin text-accent" />
+                      <span className="text-xs font-mono">Загружаем текст...</span>
+                    </div>
+                  ) : lyrics && lyrics.lines && lyrics.lines.length > 0 ? (
+                    <div className={lyrics.is_synced ? 'py-[16vh] space-y-4' : 'py-2 space-y-3'}>
+                      {lyrics.lines.map((line, idx) => {
+                        const isActive = lyrics.is_synced && idx === activeLineIndex;
+                        const isPast = lyrics.is_synced && idx < activeLineIndex;
+                        return (
+                          <div
+                            key={idx}
+                            ref={isActive ? activeLineRef : null}
+                            onClick={() => {
+                              if (lyrics.is_synced && line.time_ms !== undefined) seek(line.time_ms / 1000);
+                            }}
+                            className={`px-3 py-1.5 rounded-xl transition-all duration-200 ${
+                              lyrics.is_synced ? 'cursor-pointer' : ''
+                            } ${
+                              !lyrics.is_synced
+                                ? 'text-base text-dark-on-surface/90 leading-relaxed'
+                                : isActive
+                                ? 'text-xl font-display font-extrabold text-dark-on-surface bg-accent/15 border border-accent/25'
+                                : isPast
+                                ? 'text-base font-medium text-dark-on-surface/45 hover:text-dark-on-surface/75'
+                                : 'text-base font-medium text-dark-on-surface/30 hover:text-dark-on-surface/65'
+                            }`}
+                          >
+                            {line.text}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center h-full text-dark-on-surface-variant text-center">
+                      <Mic2 size={32} className="opacity-30 mb-3" />
+                      <div className="text-sm font-bold text-dark-on-surface mb-1">Текст пока не добавлен</div>
+                      <p className="text-xs max-w-xs opacity-75">
+                        Для этой композиции текст песни отсутствует в каталоге.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-1 pr-1">
+                  {queue.map((t, idx) => {
+                    const isCur = idx === queueIndex;
+                    return (
+                      <button
+                        key={`${t.id}-${idx}`}
+                        type="button"
+                        onClick={() => playTrack(t, queue, idx, waveMode)}
+                        className={`w-full flex items-center justify-between gap-3 p-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                          isCur
+                            ? 'bg-accent/15 border border-accent/35 text-dark-on-surface'
+                            : 'hover:bg-white/[0.05] text-dark-on-surface-variant'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className={`font-mono text-xs w-5 text-center shrink-0 ${isCur ? 'text-accent font-bold' : ''}`}>
+                            {idx + 1}
+                          </span>
+                          {t.cover_uri ? (
+                            <img src={formatCoverUrl(t.cover_uri, '100x100')} alt="" className="w-9 h-9 rounded-md object-cover shrink-0" />
+                          ) : (
+                            <div className="w-9 h-9 rounded-md bg-dark-surface-container-highest shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className={`text-xs font-semibold truncate ${isCur ? 'text-accent' : 'text-dark-on-surface'}`}>
+                              {t.title}
+                            </div>
+                            <div className="text-[11px] opacity-75 truncate">{t.artists.join(', ')}</div>
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] opacity-70 shrink-0">
+                          {formatDuration(t.duration_ms)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
           </div>
-        </div>
         </>
       )}
     </div>

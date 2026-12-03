@@ -180,10 +180,17 @@ pub fn parse_track_dto(val: &serde_json::Value) -> Option<TrackItemDto> {
         .or_else(|| val["ogImage"].as_str().map(|s| s.to_string()));
 
     let mut artists = Vec::new();
+    let mut artist_ids = Vec::new();
     if let Some(artists_arr) = val["artists"].as_array() {
         for a in artists_arr {
             if let Some(name) = a["name"].as_str() {
                 artists.push(name.to_string());
+                let aid = a["id"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| a["id"].as_u64().map(|n| n.to_string()))
+                    .unwrap_or_default();
+                artist_ids.push(aid);
             }
         }
     }
@@ -204,6 +211,7 @@ pub fn parse_track_dto(val: &serde_json::Value) -> Option<TrackItemDto> {
         duration_ms,
         cover_uri,
         artists,
+        artist_ids,
         album_title,
         album_id,
         available,

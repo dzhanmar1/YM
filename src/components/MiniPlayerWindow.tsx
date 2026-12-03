@@ -550,7 +550,7 @@ export function MiniPlayerWindow() {
           <div className="mp-micro-meta" data-tauri-drag-region>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} data-tauri-drag-region>
               {waveStatusLabel && (
-                <span style={{ fontSize: 8, fontFamily: 'var(--font-mono)', color: '#a3021a', fontWeight: 900 }}>
+                <span style={{ fontSize: 8, fontFamily: 'var(--font-mono)', color: '#FF3B5C', fontWeight: 900 }}>
                   [ • ]
                 </span>
               )}
@@ -586,7 +586,7 @@ export function MiniPlayerWindow() {
             ) : (
               <div
                 data-tauri-drag-region
-                style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0d0d0d' }}
+                style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#181B24' }}
               >
                 <Disc size={36} color="#444" />
               </div>
@@ -605,7 +605,7 @@ export function MiniPlayerWindow() {
                 className="mp-top-badge"
                 data-tauri-drag-region
                 style={{
-                  color: waveStatusLabel ? '#a3021a' : isPlaying ? '#ffffff' : '#666666',
+                  color: waveStatusLabel ? '#FF3B5C' : isPlaying ? '#E0E2EF' : '#9EA3B8',
                   fontWeight: 800,
                 }}
               >

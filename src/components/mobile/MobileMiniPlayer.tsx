@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useRef, useCallback, useEffect } from 'react';
 import { Play, Pause, SkipForward, SkipBack, Loader2, Radio } from 'lucide-react';
 import { usePlayerStore } from '../../store/playerStore';
 import { useWindowStore } from '../../store/windowStore';
@@ -6,19 +6,20 @@ import { formatCoverUrl } from '../../types';
 import { triggerHaptic } from '../../utils/haptics';
 
 export function MobileMiniPlayer() {
-  const {
-    currentTrack,
-    isPlaying,
-    isLoading,
-    currentTime,
-    duration,
-    togglePlay,
-    playNext,
-    playPrev,
-    waveMode,
-  } = usePlayerStore();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isLoading = usePlayerStore((s) => s.isLoading);
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const playbackSource = usePlayerStore((s) => s.playbackSource);
+  const queue = usePlayerStore((s) => s.queue);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
 
-  const { setNowPlayingOpen } = useWindowStore();
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const playPrev = usePlayerStore((s) => s.playPrev);
+  const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -39,8 +40,16 @@ export function MobileMiniPlayer() {
     rafId: 0,
   });
 
-  // Track switch transition animation flag for visual slide-in
-  const [transitionKey, setTransitionKey] = useState(0);
+  // Preload neighbor track covers so swipe switches have zero image pop-in
+  useEffect(() => {
+    const candidates = [queue[queueIndex + 1]?.cover_uri, queue[queueIndex - 1]?.cover_uri];
+    for (const uri of candidates) {
+      if (uri) {
+        const img = new Image();
+        img.src = formatCoverUrl(uri, '200x200');
+      }
+    }
+  }, [queue, queueIndex]);
 
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   const artistsStr = currentTrack ? currentTrack.artists.join(', ') : '';
@@ -225,24 +234,22 @@ export function MobileMiniPlayer() {
             playPrev();
           }
 
-          setTransitionKey((k) => k + 1);
-
-          // Prepare entrance from opposite side
+          // Prepare entrance from opposite side without remounting cover <img>
           if (contentRef.current) {
             contentRef.current.style.transition = 'none';
-            contentRef.current.style.transform = `translate3d(${goingNext ? '50%' : '-50%'}, 0, 0)`;
-            contentRef.current.style.opacity = '0.4';
+            contentRef.current.style.transform = `translate3d(${goingNext ? '42%' : '-42%'}, 0, 0)`;
+            contentRef.current.style.opacity = '0.45';
 
             // Spring into center
             requestAnimationFrame(() => {
               if (contentRef.current) {
-                contentRef.current.style.transition = 'transform 0.28s cubic-bezier(0.18, 0.89, 0.32, 1.15), opacity 0.24s';
+                contentRef.current.style.transition = 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s';
                 contentRef.current.style.transform = 'translate3d(0, 0, 0)';
                 contentRef.current.style.opacity = '1';
               }
             });
           }
-        }, 160);
+        }, 140);
       } else {
         // Snap back to center
         if (contentRef.current) {
@@ -307,7 +314,6 @@ export function MobileMiniPlayer() {
       {/* Swipable Track Link & Info Content */}
       <div
         ref={contentRef}
-        key={transitionKey}
         className="relative z-10 flex items-center gap-gutter-md min-w-0 flex-1 pointer-events-none"
       >
         {coverUrl ? (
@@ -327,7 +333,7 @@ export function MobileMiniPlayer() {
             {currentTrack.title}
           </span>
           <span className="font-body text-label-md text-muted truncate">
-            {artistsStr} · {waveMode ? 'Моя Волна' : 'YM'}
+            {artistsStr} · {playbackSource || (waveMode ? 'Моя Волна' : 'YM')}
           </span>
         </div>
       </div>

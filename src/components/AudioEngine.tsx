@@ -8,16 +8,32 @@ import { useWindowStore } from '../store/windowStore';
 import { formatCoverUrl, type TrackItem } from '../types';
 
 import { audioVisualizer } from '../utils/audioVisualizer';
+import { registerAudioBridge } from '../utils/audioBridge';
+
+function isMobileOrIOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod|Android/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isEqNonFlat(enabled: boolean, preAmp: number, bands: number[]): boolean {
+  if (!enabled) return false;
+  if (Math.abs(preAmp) > 0.05) return true;
+  return bands.some((b) => Math.abs(b) > 0.05);
+}
 
 export function AudioEngine() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const fadeGainRef = useRef<GainNode | null>(null);
   const preAmpRef = useRef<GainNode | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const isGraphInitialized = useRef(false);
-  const isNearEndFadeRef = useRef(false);
+  const isEqChainConnected = useRef(false);
 
   const fadeIn = useCallback((duration = 0.25) => {
     const ctx = audioCtxRef.current;
@@ -43,39 +59,34 @@ export function AudioEngine() {
     } catch {}
   }, []);
 
-  const {
-    streamUrl,
-    isPlaying,
-    volume,
-    isMuted,
-    currentTime,
-    duration,
-    queue,
-    queueIndex,
-    setCurrentTime,
-    setDuration,
-    setBufferedTime,
-    setPlaying,
-    setIsLoading,
-    playNext,
-    playPrev,
-    togglePlay,
-    toggleLike,
-    toggleMute,
-    setVolume,
-    startWave,
-    seek,
-    currentTrack,
-    likedIds,
-    waveMode,
-    waveStationId,
-    waveModeId,
-  } = usePlayerStore();
+  const streamUrl = usePlayerStore((s) => s.streamUrl);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const volume = usePlayerStore((s) => s.volume);
+  const isMuted = usePlayerStore((s) => s.isMuted);
+  const duration = usePlayerStore((s) => s.duration);
+  const queue = usePlayerStore((s) => s.queue);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const likedIds = usePlayerStore((s) => s.likedIds);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const waveStationId = usePlayerStore((s) => s.waveStationId);
+  const waveModeId = usePlayerStore((s) => s.waveModeId);
 
-  const { lyrics, activeLineIndex } = useLyricsStore();
+  const setCurrentTime = usePlayerStore((s) => s.setCurrentTime);
+  const setDuration = usePlayerStore((s) => s.setDuration);
+  const setBufferedTime = usePlayerStore((s) => s.setBufferedTime);
+  const setPlaying = usePlayerStore((s) => s.setPlaying);
+  const setIsLoading = usePlayerStore((s) => s.setIsLoading);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const playPrev = usePlayerStore((s) => s.playPrev);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const seek = usePlayerStore((s) => s.seek);
 
-  const { enabled: eqEnabled, preAmp, bands, loadSettings } = useEqualizerStore();
-  const { sceneMode } = useWindowStore();
+  const eqEnabled = useEqualizerStore((s) => s.enabled);
+  const preAmp = useEqualizerStore((s) => s.preAmp);
+  const bands = useEqualizerStore((s) => s.bands);
+  const loadSettings = useEqualizerStore((s) => s.loadSettings);
+  const sceneMode = useWindowStore((s) => s.sceneMode);
 
   // Load saved equalizer settings on mount
   useEffect(() => {
@@ -119,7 +130,84 @@ export function AudioEngine() {
     }
   }, []);
 
-  // 1. Initialize audio element and Web Audio API graph
+  const initAudioGraph = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || isGraphInitialized.current) return;
+
+    const eqState = useEqualizerStore.getState();
+    const needsEq = isEqNonFlat(eqState.enabled, eqState.preAmp, eqState.bands);
+
+    // On mobile/iOS, keep native <audio> playback (hardware/mediaserverd) unless user explicitly enables non-flat EQ.
+    // This completely eliminates Web Audio DSP throttling/stutters in iOS Low Power Mode.
+    if (isMobileOrIOS() && !needsEq) {
+      return;
+    }
+
+    try {
+      const AudioContextClass =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextClass) return;
+
+      const ctx = new AudioContextClass({ latencyHint: 'playback' });
+      audioCtxRef.current = ctx;
+
+      const source = ctx.createMediaElementSource(audio);
+      sourceRef.current = source;
+
+      const fadeGainNode = ctx.createGain();
+      fadeGainNode.gain.setValueAtTime(1.0, ctx.currentTime);
+      fadeGainRef.current = fadeGainNode;
+
+      const preAmpNode = ctx.createGain();
+      preAmpRef.current = preAmpNode;
+
+      const filters: BiquadFilterNode[] = EQ_FREQUENCIES.map((freq, idx) => {
+        const filter = ctx.createBiquadFilter();
+        filter.frequency.value = freq;
+        if (idx === 0) {
+          filter.type = 'lowshelf';
+        } else if (idx === EQ_FREQUENCIES.length - 1) {
+          filter.type = 'highshelf';
+        } else {
+          filter.type = 'peaking';
+          filter.Q.value = 1.4;
+        }
+        filter.gain.value = 0;
+        return filter;
+      });
+      filtersRef.current = filters;
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.8;
+      analyserRef.current = analyser;
+      audioVisualizer.init(analyser);
+
+      // Prepare internal EQ chain: preAmp -> filter[0..9] -> analyser
+      let lastNode: AudioNode = preAmpNode;
+      for (const f of filters) {
+        lastNode.connect(f);
+        lastNode = f;
+      }
+      lastNode.connect(analyser);
+      analyser.connect(ctx.destination);
+
+      source.connect(fadeGainNode);
+      if (needsEq) {
+        fadeGainNode.connect(preAmpNode);
+        isEqChainConnected.current = true;
+      } else {
+        fadeGainNode.connect(analyser);
+        isEqChainConnected.current = false;
+      }
+
+      isGraphInitialized.current = true;
+    } catch (err) {
+      console.warn('Web Audio API audio graph initialization failed:', err);
+    }
+  }, []);
+
+  // 1. Initialize audio element, AudioBridge and lazy Web Audio listeners
   useEffect(() => {
     let audio = audioRef.current;
     if (!audio) {
@@ -139,69 +227,39 @@ export function AudioEngine() {
       } catch {}
     }
 
-    const initAudioGraph = () => {
-      if (isGraphInitialized.current) return;
-      try {
-        const AudioContextClass =
-          window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioContextClass) return;
-
-        const ctx = new AudioContextClass();
-        audioCtxRef.current = ctx;
-
-        const source = ctx.createMediaElementSource(audio);
-
-        // Smooth crossfade gain node
-        const fadeGainNode = ctx.createGain();
-        fadeGainNode.gain.setValueAtTime(1.0, ctx.currentTime);
-        fadeGainRef.current = fadeGainNode;
-
-        // Pre-Amp gain node
-        const preAmpNode = ctx.createGain();
-        preAmpRef.current = preAmpNode;
-
-        // 10-band equalizer filters
-        const filters: BiquadFilterNode[] = EQ_FREQUENCIES.map((freq, idx) => {
-          const filter = ctx.createBiquadFilter();
-          filter.frequency.value = freq;
-          if (idx === 0) {
-            filter.type = 'lowshelf';
-          } else if (idx === EQ_FREQUENCIES.length - 1) {
-            filter.type = 'highshelf';
-          } else {
-            filter.type = 'peaking';
-            filter.Q.value = 1.4;
+    registerAudioBridge({
+      playUrlSync: (url: string) => {
+        const el = audioRef.current;
+        if (!el) return;
+        try {
+          isSwitchingTrackRef.current = true;
+          const resolved = new URL(url, window.location.href).href;
+          if (el.src !== resolved) {
+            el.src = url;
           }
-          filter.gain.value = 0;
-          return filter;
-        });
-        filtersRef.current = filters;
-
-        // Analyser node for real-time visualizers
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 512;
-        analyser.smoothingTimeConstant = 0.8;
-        analyserRef.current = analyser;
-        audioVisualizer.init(analyser);
-
-        // Connect chain: source -> fadeGainNode -> preAmp -> filter[0] -> ... -> filter[9] -> analyser -> destination
-        source.connect(fadeGainNode);
-        fadeGainNode.connect(preAmpNode);
-        let lastNode: AudioNode = preAmpNode;
-        for (const f of filters) {
-          lastNode.connect(f);
-          lastNode = f;
+          if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+            audioCtxRef.current.resume().catch(() => {});
+          }
+          const p = el.play();
+          playPromiseRef.current = p;
+          p.catch(() => {});
+        } catch {}
+      },
+      supportsAirPlay: () => {
+        const el = audioRef.current as any;
+        return Boolean(el && typeof el.webkitShowPlaybackTargetPicker === 'function');
+      },
+      triggerAirPlayPicker: () => {
+        const el = audioRef.current as any;
+        if (el && typeof el.webkitShowPlaybackTargetPicker === 'function') {
+          try {
+            el.webkitShowPlaybackTargetPicker();
+          } catch {}
         }
-        lastNode.connect(analyser);
-        analyser.connect(ctx.destination);
+      },
+    });
 
-        isGraphInitialized.current = true;
-      } catch (err) {
-        console.warn('Web Audio API audio graph initialization failed:', err);
-      }
-    };
-
-    // Initialize Web Audio graph on first user interaction or playback
+    // Initialize Web Audio graph on first user interaction (on Desktop) or when EQ needs it
     const handleUserInteraction = () => {
       initAudioGraph();
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
@@ -228,6 +286,7 @@ export function AudioEngine() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      registerAudioBridge({ playUrlSync: null, supportsAirPlay: null, triggerAirPlayPicker: null });
       window.removeEventListener('click', handleUserInteraction);
       window.removeEventListener('keydown', handleUserInteraction);
       window.removeEventListener('touchstart', handleUserInteraction);
@@ -239,29 +298,53 @@ export function AudioEngine() {
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, []);
+  }, [initAudioGraph]);
 
-  // 2. Synchronize Equalizer Filter Gains and Pre-Amp
+  // 2. Synchronize Equalizer Filter Gains, Pre-Amp & Dynamic Bypass
   useEffect(() => {
-    const ctx = audioCtxRef.current;
-    if (!ctx || !isGraphInitialized.current) return;
+    const needsEq = isEqNonFlat(eqEnabled, preAmp, bands);
+    if (needsEq && !isGraphInitialized.current) {
+      initAudioGraph();
+    }
 
-    if (ctx.state === 'suspended') {
+    const ctx = audioCtxRef.current;
+    const fadeGainNode = fadeGainRef.current;
+    const preAmpNode = preAmpRef.current;
+    const analyser = analyserRef.current;
+    if (!ctx || !isGraphInitialized.current || !fadeGainNode || !preAmpNode || !analyser) return;
+
+    if (ctx.state === 'suspended' && usePlayerStore.getState().isPlaying) {
       ctx.resume().catch(() => {});
     }
 
-    const preAmpNode = preAmpRef.current;
-    if (preAmpNode) {
-      const gainVal = eqEnabled ? Math.pow(10, preAmp / 20) : 1.0;
-      preAmpNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.05);
+    // Dynamically bypass 10-band BiquadFilterNode chain when EQ is off or flat
+    if (needsEq && !isEqChainConnected.current) {
+      try {
+        fadeGainNode.disconnect(analyser);
+      } catch {}
+      try {
+        fadeGainNode.connect(preAmpNode);
+        isEqChainConnected.current = true;
+      } catch {}
+    } else if (!needsEq && isEqChainConnected.current) {
+      try {
+        fadeGainNode.disconnect(preAmpNode);
+      } catch {}
+      try {
+        fadeGainNode.connect(analyser);
+        isEqChainConnected.current = false;
+      } catch {}
     }
+
+    const gainVal = eqEnabled ? Math.pow(10, preAmp / 20) : 1.0;
+    preAmpNode.gain.setTargetAtTime(gainVal, ctx.currentTime, 0.05);
 
     const filters = filtersRef.current;
     filters.forEach((filter, idx) => {
       const gain = eqEnabled && bands[idx] !== undefined ? bands[idx] : 0;
       filter.gain.setTargetAtTime(gain, ctx.currentTime, 0.05);
     });
-  }, [eqEnabled, preAmp, bands]);
+  }, [eqEnabled, preAmp, bands, initAudioGraph]);
 
   // 3. Scene Modes Handling (Concentration / Workout / Relax)
   useEffect(() => {
@@ -285,17 +368,24 @@ export function AudioEngine() {
 
     if (streamUrl) {
       isSwitchingTrackRef.current = true;
-      isNearEndFadeRef.current = false;
 
-      // Smooth fade out old audio before swapping stream source
-      if (usePlayerStore.getState().isPlaying && audio.currentTime > 0) {
-        fadeOut(0.12);
+      let resolvedTarget = streamUrl;
+      try {
+        resolvedTarget = new URL(streamUrl, window.location.href).href;
+      } catch {}
+
+      const alreadySet = audio.src === resolvedTarget;
+
+      if (!alreadySet) {
+        // Smooth fade out old audio before swapping stream source (Desktop Web Audio)
+        if (usePlayerStore.getState().isPlaying && audio.currentTime > 0) {
+          fadeOut(0.1);
+        }
+        // Assign source immediately without audio.load() or audio.src = ''
+        audio.src = streamUrl;
       }
 
-      // Assign source immediately so audio element is always in a valid state
-      audio.src = streamUrl;
-
-      if (usePlayerStore.getState().isPlaying) {
+      if (usePlayerStore.getState().isPlaying && (!alreadySet || audio.paused)) {
         if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
           audioCtxRef.current.resume().catch(() => {});
         }
@@ -303,15 +393,17 @@ export function AudioEngine() {
         playPromiseRef.current = p;
         p.then(() => {
           fadeIn(0.2);
-        }).catch((err) => {
-          if (err.name !== 'AbortError') {
-            console.warn('Autoplay prevented or interrupted:', err);
-          }
-        }).finally(() => {
-          if (playPromiseRef.current === p) {
-            playPromiseRef.current = null;
-          }
-        });
+        })
+          .catch((err) => {
+            if (err.name !== 'AbortError') {
+              console.warn('Autoplay prevented or interrupted:', err);
+            }
+          })
+          .finally(() => {
+            if (playPromiseRef.current === p) {
+              playPromiseRef.current = null;
+            }
+          });
       }
 
       const finishTimer = setTimeout(() => {
@@ -321,9 +413,9 @@ export function AudioEngine() {
       return () => {
         clearTimeout(finishTimer);
       };
-    } else {
+    } else if (audio.src) {
+      // Never assign audio.src = '' on pause/clear so iOS retains audio session
       audio.pause();
-      audio.src = '';
     }
   }, [streamUrl, fadeOut, fadeIn]);
 
@@ -394,24 +486,16 @@ export function AudioEngine() {
         setBufferedTime(audio.buffered.end(audio.buffered.length - 1));
       }
 
-      // Smooth crossfade near track end (last 1.2s)
-      if (audio.duration && audio.duration > 6 && audio.duration - audio.currentTime <= 1.2) {
-        if (!isNearEndFadeRef.current) {
-          isNearEndFadeRef.current = true;
-          fadeOut(1.1);
+      // Throttled lightweight time update to mini window (Desktop Tauri only!)
+      if (isTauri()) {
+        const now = performance.now();
+        if (now - lastTimeEmitRef.current >= 250) {
+          lastTimeEmitRef.current = now;
+          invoke('cmd_emit_player_time', {
+            currentTime: audio.currentTime,
+            activeLineIndex: useLyricsStore.getState().activeLineIndex,
+          }).catch(() => {});
         }
-      } else if (audio.duration && audio.duration - audio.currentTime > 2.0) {
-        isNearEndFadeRef.current = false;
-      }
-
-      // Throttled lightweight time update to mini window (approx. 4 times/sec, ~30 bytes)
-      const now = performance.now();
-      if (now - lastTimeEmitRef.current >= 250) {
-        lastTimeEmitRef.current = now;
-        invoke('cmd_emit_player_time', {
-          currentTime: audio.currentTime,
-          activeLineIndex: useLyricsStore.getState().activeLineIndex,
-        }).catch(() => {});
       }
     };
 
@@ -560,15 +644,15 @@ export function AudioEngine() {
   useEffect(() => {
     if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
     const audio = audioRef.current;
-    const cur = audio ? audio.currentTime : currentTime;
+    const cur = audio ? audio.currentTime : usePlayerStore.getState().currentTime;
     const dur = audio ? audio.duration : duration;
 
-    if (dur > 0 && isFinite(dur) && isFinite(cur)) {
+    if (dur > 0 && Number.isFinite(dur) && Number.isFinite(cur) && cur >= 0 && cur <= dur) {
       try {
         navigator.mediaSession.setPositionState({
-          duration: Math.max(dur, 0),
+          duration: dur,
           playbackRate: isPlaying ? 1.0 : 0.0,
-          position: Math.min(Math.max(cur, 0), dur),
+          position: cur,
         });
       } catch {}
     }
@@ -578,6 +662,7 @@ export function AudioEngine() {
   const lastSkipActionRef = useRef<number>(0);
 
   // 10. Sync player state to mini window whenever metadata, controls, or wave mode change (Tauri desktop only)
+  const lyricsForMini = useLyricsStore((s) => s.lyrics);
   const emitFullState = useCallback(() => {
     if (!isTauri()) return;
     const isLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
@@ -592,7 +677,7 @@ export function AudioEngine() {
       isLiked,
       queue,
       queueIndex,
-      lyrics,
+      lyrics: lyricsForMini,
       activeLineIndex: useLyricsStore.getState().activeLineIndex,
       eqPreset: useEqualizerStore.getState().preset,
       waveMode,
@@ -600,7 +685,7 @@ export function AudioEngine() {
       waveModeId,
     });
     invoke('cmd_emit_player_state', { stateJson }).catch(() => {});
-  }, [currentTrack, isPlaying, duration, volume, isMuted, likedIds, queue, queueIndex, lyrics, waveMode, waveStationId, waveModeId]);
+  }, [currentTrack, isPlaying, duration, volume, isMuted, likedIds, queue, queueIndex, lyricsForMini, waveMode, waveStationId, waveModeId]);
 
   useEffect(() => {
     emitFullState();
@@ -626,6 +711,7 @@ export function AudioEngine() {
     }
 
     const interval = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       const energy = audioVisualizer.getEnergy(true);
       const freq = audioVisualizer.getFrequencyData();
       const bars: number[] = [];

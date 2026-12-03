@@ -49,15 +49,31 @@ pub fn parse_lrc(lrc_content: &str) -> SyncedLyrics {
     lines.sort_by_key(|l| l.time_ms);
 
     let is_synced = !lines.is_empty();
+    let final_lines = if is_synced {
+        lines
+    } else {
+        raw_lines
+            .iter()
+            .map(|text| LyricLine {
+                time_ms: 0,
+                text: text.clone(),
+            })
+            .collect()
+    };
+
     let raw_text = if is_synced {
-        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+        final_lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         raw_lines.join("\n")
     };
 
     SyncedLyrics {
         is_synced,
-        lines,
+        lines: final_lines,
         raw_text,
     }
 }
@@ -117,5 +133,16 @@ mod tests {
         assert_eq!(parsed.lines[0].text, "Line 1");
         assert_eq!(parsed.lines[1].time_ms, 12800);
         assert_eq!(parsed.lines[2].time_ms, 65123);
+    }
+
+    #[test]
+    fn test_parse_plain_lyrics_without_fake_timestamps() {
+        let plain = "First line\n\nSecond line\nThird line";
+        let parsed = parse_lrc(plain);
+        assert!(!parsed.is_synced);
+        assert_eq!(parsed.lines.len(), 3);
+        assert_eq!(parsed.lines[0].time_ms, 0);
+        assert_eq!(parsed.lines[1].time_ms, 0);
+        assert_eq!(parsed.lines[2].text, "Third line");
     }
 }

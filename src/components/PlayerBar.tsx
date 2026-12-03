@@ -5,48 +5,53 @@ import {
   SkipBack,
   SkipForward,
   Repeat,
+  Repeat1,
   Shuffle,
   Heart,
-  Radio,
-  Sliders,
-  ListMusic,
-  Minimize2,
   Disc,
   ThumbsDown,
   Loader2,
   Mic2,
-  Maximize2,
+  ListMusic,
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
-import { useEqualizerStore } from '../store/equalizerStore';
 import { VolumeControl } from './VolumeControl';
+import { ArtistLinks } from './ArtistLinks';
 import { formatCoverUrl, formatDuration } from '../types';
 
 export function PlayerBar() {
-  const { sideDrawer, setSideDrawer, setNowPlayingOpen } = useWindowStore();
+  const sideDrawer = useWindowStore((s) => s.sideDrawer);
+  const setSideDrawer = useWindowStore((s) => s.setSideDrawer);
+  const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
 
-  const {
-    currentTrack,
-    isPlaying,
-    isLoading,
-    currentTime,
-    duration,
-    shuffle,
-    repeat,
-    togglePlay,
-    playNext,
-    playPrev,
-    seek,
-    toggleShuffle,
-    toggleRepeat,
-    toggleLike,
-    isLiked,
-    waveMode,
-    dislikeWaveTrack,
-  } = usePlayerStore();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isLoading = usePlayerStore((s) => s.isLoading);
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const repeat = usePlayerStore((s) => s.repeat);
+  const waveMode = usePlayerStore((s) => s.waveMode);
+  const streamMeta = usePlayerStore((s) => s.streamMeta);
+  const likedIds = usePlayerStore((s) => s.likedIds);
 
-  const trackLiked = currentTrack ? isLiked(currentTrack.id) : false;
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const playPrev = usePlayerStore((s) => s.playPrev);
+  const seek = usePlayerStore((s) => s.seek);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const toggleRepeat = usePlayerStore((s) => s.toggleRepeat);
+  const toggleLike = usePlayerStore((s) => s.toggleLike);
+  const dislikeWaveTrack = usePlayerStore((s) => s.dislikeWaveTrack);
+
+  const trackLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
+  const isLossless = Boolean(streamMeta && streamMeta.codec.toLowerCase().includes('flac'));
+  const qualityTag = streamMeta
+    ? isLossless
+      ? 'FLAC'
+      : `${streamMeta.codec.toUpperCase()} ${streamMeta.bitrate}`
+    : null;
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubPercent, setScrubPercent] = useState<number | null>(null);
@@ -90,9 +95,9 @@ export function PlayerBar() {
   return (
     <footer
       style={{
-        height: 76,
-        backgroundColor: '#0a0a0a',
-        borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+        height: 78,
+        backgroundColor: '#181B24',
+        borderTop: '1px solid rgba(45, 48, 58, 0.8)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -167,14 +172,17 @@ export function PlayerBar() {
               <div
                 style={{
                   fontSize: 12,
-                  color: '#888888',
+                  color: '#9EA3B8',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   marginTop: 2,
                 }}
               >
-                {currentTrack.artists.join(', ') || 'Неизвестный исполнитель'}
+                <ArtistLinks
+                  artists={currentTrack.artists}
+                  artistIds={currentTrack.artist_ids}
+                />
               </div>
             </div>
 
@@ -186,7 +194,7 @@ export function PlayerBar() {
                 border: 'none',
                 cursor: 'pointer',
                 padding: 6,
-                color: trackLiked ? '#ff3344' : '#888888',
+                color: trackLiked ? '#FF3B5C' : '#9EA3B8',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -197,8 +205,8 @@ export function PlayerBar() {
             >
               <Heart
                 size={18}
-                fill={trackLiked ? '#ff3344' : 'transparent'}
-                color={trackLiked ? '#ff3344' : 'currentColor'}
+                fill={trackLiked ? '#FF3B5C' : 'transparent'}
+                color={trackLiked ? '#FF3B5C' : 'currentColor'}
               />
             </button>
           </>
@@ -227,7 +235,7 @@ export function PlayerBar() {
             style={{
               background: 'none',
               border: 'none',
-              color: shuffle ? '#ffffff' : '#555555',
+              color: shuffle ? '#FF3B5C' : '#6D7286',
               cursor: 'pointer',
               padding: 4,
             }}
@@ -241,7 +249,7 @@ export function PlayerBar() {
             style={{
               background: 'none',
               border: 'none',
-              color: '#cccccc',
+              color: '#E0E2EF',
               cursor: 'pointer',
               padding: 4,
             }}
@@ -250,7 +258,7 @@ export function PlayerBar() {
             <SkipBack size={18} />
           </button>
 
-          {/* Clean White Circular Play/Pause Button */}
+          {/* Aura Accent Circular Play/Pause Button */}
           <button
             onClick={togglePlay}
             disabled={!currentTrack}
@@ -258,27 +266,27 @@ export function PlayerBar() {
               width: 36,
               height: 36,
               borderRadius: '50%',
-              backgroundColor: '#ffffff',
+              backgroundColor: '#FF3B5C',
               border: 'none',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: currentTrack ? 'pointer' : 'default',
               opacity: currentTrack ? 1 : 0.4,
-              boxShadow: isPlaying ? '0 0 14px rgba(255, 255, 255, 0.4)' : 'none',
+              boxShadow: isPlaying ? '0 0 16px rgba(255, 59, 92, 0.45)' : 'none',
               transition: 'transform 0.1s ease',
             }}
             title={isLoading ? 'Буферизация...' : isPlaying ? 'Пауза' : 'Слушать'}
           >
             {isLoading ? (
-              <Loader2 size={16} className="animate-spin" color="#000000" />
+              <Loader2 size={16} className="animate-spin" color="#ffffff" />
             ) : isPlaying ? (
               <div style={{ display: 'flex', gap: 3 }}>
-                <div style={{ width: 3, height: 12, backgroundColor: '#000000', borderRadius: 1 }} />
-                <div style={{ width: 3, height: 12, backgroundColor: '#000000', borderRadius: 1 }} />
+                <div style={{ width: 3, height: 12, backgroundColor: '#ffffff', borderRadius: 1 }} />
+                <div style={{ width: 3, height: 12, backgroundColor: '#ffffff', borderRadius: 1 }} />
               </div>
             ) : (
-              <Play size={16} fill="#000000" color="#000000" style={{ marginLeft: 2 }} />
+              <Play size={16} fill="#ffffff" color="#ffffff" style={{ marginLeft: 2 }} />
             )}
           </button>
 
@@ -287,7 +295,7 @@ export function PlayerBar() {
             style={{
               background: 'none',
               border: 'none',
-              color: '#cccccc',
+              color: '#E0E2EF',
               cursor: 'pointer',
               padding: 4,
             }}
@@ -304,14 +312,14 @@ export function PlayerBar() {
               style={{
                 background: 'none',
                 border: 'none',
-                color: '#666666',
+                color: '#6D7286',
                 cursor: currentTrack ? 'pointer' : 'default',
                 padding: 4,
                 display: 'flex',
                 alignItems: 'center',
               }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = '#ff4444')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = '#666666')}
+              onMouseEnter={(e) => (e.currentTarget.style.color = '#FF3B5C')}
+              onMouseLeave={(e) => (e.currentTarget.style.color = '#6D7286')}
               title="Не нравится (убрать из Волны)"
             >
               <ThumbsDown size={14} />
@@ -323,13 +331,13 @@ export function PlayerBar() {
             style={{
               background: 'none',
               border: 'none',
-              color: repeat !== 'off' ? '#ffffff' : '#555555',
+              color: repeat !== 'off' ? '#FF3B5C' : '#6D7286',
               cursor: 'pointer',
               padding: 4,
             }}
             title={`Повтор: ${repeat}`}
           >
-            <Repeat size={15} />
+            {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
           </button>
         </div>
 
@@ -365,29 +373,46 @@ export function PlayerBar() {
                 style={{
                   width: `${displayedPercent}%`,
                   height: '100%',
-                  backgroundColor: '#ffffff',
+                  backgroundColor: '#FF3B5C',
                   borderRadius: 2,
                 }}
               />
             </div>
           </div>
 
-          <span style={{ fontSize: 11, color: '#777777', width: 34, textAlign: 'left', flexShrink: 0 }}>
+          <span style={{ fontSize: 11, color: '#9EA3B8', fontFamily: 'var(--font-mono)', width: 36, textAlign: 'left', flexShrink: 0 }}>
             {formatDuration(duration * 1000)}
           </span>
         </div>
       </div>
 
-      {/* RIGHT: Slide-over Drawer Toggles & Volume */}
+      {/* RIGHT: Quality Badge, Slide-over Drawer Toggles & Volume */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-end',
-          gap: 12,
+          gap: 10,
           width: '30%',
         }}
       >
+        {qualityTag && (
+          <span
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 10,
+              fontWeight: isLossless ? 700 : 600,
+              padding: '3px 7px',
+              borderRadius: 999,
+              border: isLossless ? '1px solid rgba(255,59,92,0.45)' : '1px solid rgba(45,48,58,0.9)',
+              backgroundColor: isLossless ? 'rgba(255,59,92,0.14)' : '#1C1F29',
+              color: isLossless ? '#FF3B5C' : '#9EA3B8',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {qualityTag}
+          </span>
+        )}
         {/* Synced Lyrics Drawer Toggle */}
         <button
           onClick={() => setSideDrawer(sideDrawer === 'lyrics' ? null : 'lyrics')}

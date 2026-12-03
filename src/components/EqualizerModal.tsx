@@ -61,40 +61,66 @@ export const EqualizerModal: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
+    let animId: number | null = null;
+    let lastTick = 0;
 
-    const render = () => {
-      const freq = audioVisualizer.getFrequencyData();
-      const w = canvas.width;
-      const h = canvas.height;
-      ctx.clearRect(0, 0, w, h);
+    const stopLoop = () => {
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+    };
 
-      const numBars = 52;
-      const barW = (w / numBars) - 1.5;
-      const fStep = Math.max(1, Math.floor((freq.length || 1) / numBars));
+    const render = (now: number) => {
+      if (document.visibilityState === 'hidden') {
+        animId = null;
+        return;
+      }
+      if (now - lastTick >= 33 || lastTick === 0) {
+        lastTick = now;
+        const freq = audioVisualizer.getFrequencyData();
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
 
-      for (let i = 0; i < numBars; i++) {
-        const val = freq.length > 0 ? (freq[Math.min(freq.length - 1, i * fStep)] || 0) / 255 : 0;
-        const barH = val * h * 0.88;
-        const x = i * (barW + 1.5);
-        const y = h - barH;
+        const numBars = 52;
+        const barW = w / numBars - 1.5;
+        const fStep = Math.max(1, Math.floor((freq.length || 1) / numBars));
 
-        // Subtle neon ambient bar
-        ctx.fillStyle = `rgba(255, 59, 92, ${0.06 + val * 0.32})`;
-        ctx.fillRect(x, y, barW, barH);
+        for (let i = 0; i < numBars; i++) {
+          const val = freq.length > 0 ? (freq[Math.min(freq.length - 1, i * fStep)] || 0) / 255 : 0;
+          const barH = val * h * 0.88;
+          const x = i * (barW + 1.5);
+          const y = h - barH;
 
-        // Bright peak cap
-        if (barH > 2) {
-          ctx.fillStyle = `rgba(255, 59, 92, ${0.45 + val * 0.55})`;
-          ctx.fillRect(x, y, barW, 2);
+          // Subtle neon ambient bar
+          ctx.fillStyle = `rgba(255, 59, 92, ${0.06 + val * 0.32})`;
+          ctx.fillRect(x, y, barW, barH);
+
+          // Bright peak cap
+          if (barH > 2) {
+            ctx.fillStyle = `rgba(255, 59, 92, ${0.45 + val * 0.55})`;
+            ctx.fillRect(x, y, barW, 2);
+          }
         }
       }
 
       animId = requestAnimationFrame(render);
     };
 
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') stopLoop();
+      else if (animId === null) animId = requestAnimationFrame(render);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (document.visibilityState === 'visible') {
+      animId = requestAnimationFrame(render);
+    }
+
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [modalOpen]);
 
   if (!modalOpen) return null;

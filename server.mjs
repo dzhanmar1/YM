@@ -15,6 +15,7 @@ const __dirname = path.dirname(__filename);
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const DIST_DIR = path.join(__dirname, 'dist');
 const SECRET = 'XGRlBW9FXlekgbPrRHuSiA';
+const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
 
 const MIME_TYPES = {
@@ -33,8 +34,43 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
 };
 
-// Robust IPv4 HTTPS GET helper for JSON APIs
-function getJsonIPv4(url, extraHeaders = {}) {
+// In-memory stream resolution cache to avoid redundant Yandex API round-trips on Range requests (3 min TTL)
+const STREAM_CACHE_TTL_MS = 3 * 60 * 1000;
+const STREAM_CACHE_MAX = 250;
+const streamResolveCache = new Map();
+
+function getCachedStream(key) {
+  const entry = streamResolveCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    streamResolveCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCachedStream(key, value) {
+  if (streamResolveCache.size >= STREAM_CACHE_MAX) {
+    const oldestKey = streamResolveCache.keys().next().value;
+    if (oldestKey) streamResolveCache.delete(oldestKey);
+  }
+  streamResolveCache.set(key, {
+    value,
+    expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
+  });
+}
+
+function mimeFromCodecAndUrl(codec, url) {
+  const c = (codec || '').toLowerCase();
+  const u = (url || '').toLowerCase();
+  if (c === 'flac' || (u.includes('.flac') && !u.includes('.mp4'))) return 'audio/flac';
+  if (c.includes('mp4') || u.includes('.mp4') || u.includes('.m4a')) return 'audio/mp4';
+  if (c.includes('aac')) return 'audio/aac';
+  return 'audio/mpeg';
+}
+
+// Robust IPv4 HTTPS GET helper for JSON or text
+function getRequestIPv4(url, extraHeaders = {}, parseJson = true) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const req = https.request(
@@ -45,15 +81,26 @@ function getJsonIPv4(url, extraHeaders = {}) {
         headers: {
           'User-Agent': CLIENT_VERSION,
           'X-Yandex-Music-Client': CLIENT_VERSION,
-          Accept: 'application/json',
+          Accept: parseJson ? 'application/json' : '*/*',
           ...extraHeaders,
         },
         timeout: 12000,
       },
       (res) => {
+        if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          const nextUrl = res.headers.location.startsWith('http')
+            ? res.headers.location
+            : new URL(res.headers.location, url).href;
+          return resolve(getRequestIPv4(nextUrl, extraHeaders, parseJson));
+        }
+
         let body = '';
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
+          if (!parseJson) {
+            return resolve({ status: res.statusCode || 200, raw: body });
+          }
           try {
             const data = JSON.parse(body);
             resolve({ status: res.statusCode || 200, data });
@@ -70,6 +117,10 @@ function getJsonIPv4(url, extraHeaders = {}) {
     });
     req.end();
   });
+}
+
+function getJsonIPv4(url, extraHeaders = {}) {
+  return getRequestIPv4(url, extraHeaders, true);
 }
 
 // Follow storage redirects and stream audio directly
@@ -89,6 +140,7 @@ function streamWithRedirect(url, headers = {}, maxRedirects = 5) {
       },
       (res) => {
         if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
           if (maxRedirects <= 0) return reject(new Error('Too many audio redirects'));
           const nextUrl = res.headers.location.startsWith('http')
             ? res.headers.location
@@ -106,11 +158,151 @@ function streamWithRedirect(url, headers = {}, maxRedirects = 5) {
   });
 }
 
+async function resolveViaFileInfo(trackId, token, quality, codecsParam) {
+  const ymQuality = quality === 'lossless' ? 'lossless' : quality === 'low_128' ? 'lq' : 'nq';
+  const defaultCodecs = quality === 'lossless' ? 'flac,flac-mp4,aac-mp4,mp3' : 'mp3,aac';
+  const codecsRaw = (codecsParam || defaultCodecs)
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const codecsConcat = codecsRaw.join('');
+  const codecsDelimited = codecsRaw.join(',');
+  const transport = 'raw';
+  const ts = Math.floor(Date.now() / 1000).toString();
+  const signStr = `${ts}${trackId}${ymQuality}${codecsConcat}${transport}`;
+  const sign = crypto
+    .createHmac('sha256', FILE_INFO_SIGN_KEY)
+    .update(signStr)
+    .digest('base64')
+    .slice(0, -1);
+
+  const params = new URLSearchParams({
+    ts,
+    trackId,
+    quality: ymQuality,
+    codecs: codecsDelimited,
+    transports: transport,
+    sign,
+  });
+
+  const resp = await getJsonIPv4(`https://api.music.yandex.net/get-file-info?${params.toString()}`, {
+    Authorization: `OAuth ${token}`,
+  });
+
+  const info = resp.data?.result?.downloadInfo;
+  if (resp.status === 200 && info && (info.url || (Array.isArray(info.urls) && info.urls[0]))) {
+    const directUrl = info.url || info.urls[0];
+    const codec = info.codec || (quality === 'lossless' ? 'flac' : 'mp3');
+    const bitrate = Number(info.bitrate) || (codec.includes('flac') ? 1411 : 320);
+    return {
+      directUrl,
+      codec,
+      bitrate,
+      quality: info.quality || ymQuality,
+      mime: mimeFromCodecAndUrl(codec, directUrl),
+    };
+  }
+  return null;
+}
+
+async function resolveViaDownloadInfo(trackId, token, quality) {
+  const infoResp = await getJsonIPv4(`https://api.music.yandex.net/tracks/${trackId}/download-info`, {
+    Authorization: `OAuth ${token}`,
+  });
+
+  if (infoResp.status !== 200 || !infoResp.data?.result) {
+    const err = new Error('Failed to fetch download-info from Yandex');
+    err.status = infoResp.status;
+    err.details = infoResp.raw || infoResp.data;
+    throw err;
+  }
+
+  const results = infoResp.data.result;
+  if (!Array.isArray(results) || results.length === 0) {
+    const err = new Error('No download info found');
+    err.status = 404;
+    throw err;
+  }
+
+  const mp3Items = results.filter((r) => r.codec === 'mp3');
+  let best = results[0];
+
+  if (quality === 'low_128' && mp3Items.length > 0) {
+    best = [...mp3Items].sort((a, b) => (a.bitrateInKbps || 320) - (b.bitrateInKbps || 320))[0];
+  } else if (quality === 'medium_192' && mp3Items.length > 0) {
+    best = [...mp3Items].sort(
+      (a, b) => Math.abs((a.bitrateInKbps || 320) - 192) - Math.abs((b.bitrateInKbps || 320) - 192)
+    )[0];
+  } else if (mp3Items.length > 0) {
+    best = [...mp3Items].sort((a, b) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0))[0];
+  }
+
+  const downloadInfoUrl = best.downloadInfoUrl || best.download_info_url;
+  const jsonUrl = downloadInfoUrl.includes('?') ? `${downloadInfoUrl}&format=json` : `${downloadInfoUrl}?format=json`;
+  const jsonResp = await getJsonIPv4(jsonUrl);
+  const { host, path: audioPath, ts } = jsonResp.data || {};
+
+  if (!host || !audioPath || !ts) {
+    const err = new Error('Incomplete download parameters');
+    err.status = 500;
+    err.details = jsonResp.raw || jsonResp.data;
+    throw err;
+  }
+
+  const pathClean = audioPath.replace(/^\//, '');
+  const sign = crypto.createHash('md5').update(`${SECRET}${pathClean}${ts}`).digest('hex');
+  const directUrl = `https://${host}/get-mp3/${sign}/${ts}${audioPath}`;
+  const codec = best.codec || 'mp3';
+  const bitrate = Number(best.bitrateInKbps) || 320;
+
+  return {
+    directUrl,
+    codec,
+    bitrate,
+    quality,
+    mime: mimeFromCodecAndUrl(codec, directUrl),
+  };
+}
+
+async function resolveTrackStream(trackId, token, quality = 'hq_320', codecsParam = '') {
+  const tokenHint = token.slice(-8);
+  const cacheKey = `${trackId}:${quality}:${codecsParam}:${tokenHint}`;
+  const cached = getCachedStream(cacheKey);
+  if (cached) return cached;
+
+  let resolved = null;
+
+  // For lossless and hq_320 use signed /get-file-info first (enables real FLAC / FLAC-MP4 / 320kbps)
+  if (quality === 'lossless' || quality === 'hq_320') {
+    try {
+      resolved = await resolveViaFileInfo(trackId, token, quality, codecsParam);
+    } catch (err) {
+      console.warn(`[get-file-info fallback] trackId=${trackId}:`, err.message);
+    }
+  }
+
+  // For medium_192 / low_128 or if get-file-info returned nothing, use download-info
+  if (!resolved) {
+    try {
+      resolved = await resolveViaDownloadInfo(trackId, token, quality);
+    } catch (err) {
+      if (quality !== 'lossless' && quality !== 'hq_320') {
+        resolved = await resolveViaFileInfo(trackId, token, quality, codecsParam);
+      }
+      if (!resolved) throw err;
+    }
+  }
+
+  setCachedStream(cacheKey, resolved);
+  return resolved;
+}
+
 const server = http.createServer(async (req, res) => {
   // 1. Enable Global CORS
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Yandex-Music-Client, Range');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Audio-Codec, X-Audio-Bitrate, Content-Range, Content-Length');
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -146,10 +338,95 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // 2b. Stream Metadata Endpoint & Pre-Resolver (/api/stream-info)
+  if (pathname === '/api/stream-info') {
+    const trackId = reqUrl.searchParams.get('trackId');
+    const token = reqUrl.searchParams.get('token') || req.headers.authorization?.replace(/^OAuth\s+/, '');
+    const quality = reqUrl.searchParams.get('quality') || 'hq_320';
+    const codecs = reqUrl.searchParams.get('codecs') || '';
+
+    if (!trackId || !token) {
+      res.writeHead(trackId ? 401 : 400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: trackId ? 'Missing OAuth token' : 'Missing trackId parameter' }));
+      return;
+    }
+
+    try {
+      const resolved = await resolveTrackStream(trackId, token, quality, codecs);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(
+        JSON.stringify({
+          codec: resolved.codec,
+          bitrate: resolved.bitrate,
+          mime: resolved.mime,
+          quality: resolved.quality,
+        })
+      );
+    } catch (err) {
+      res.writeHead(err.status || 500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message || String(err), details: err.details }));
+    }
+    return;
+  }
+
+  // 2c. Official Yandex Signed Lyrics Proxy (/api/lyrics)
+  if (pathname === '/api/lyrics') {
+    const trackId = reqUrl.searchParams.get('trackId');
+    const token = reqUrl.searchParams.get('token') || req.headers.authorization?.replace(/^OAuth\s+/, '');
+
+    if (!trackId || !token) {
+      res.writeHead(trackId ? 401 : 400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: trackId ? 'Missing OAuth token' : 'Missing trackId parameter' }));
+      return;
+    }
+
+    try {
+      for (const fmt of ['LRC', 'TEXT']) {
+        const ts = Math.floor(Date.now() / 1000).toString();
+        const signRaw = crypto
+          .createHmac('sha256', FILE_INFO_SIGN_KEY)
+          .update(`${trackId}${ts}`)
+          .digest('base64');
+        const lyricsMetaUrl = `https://api.music.yandex.net/tracks/${encodeURIComponent(
+          trackId
+        )}/lyrics?format=${fmt}&timeStamp=${ts}&sign=${encodeURIComponent(signRaw)}`;
+
+        const metaResp = await getJsonIPv4(lyricsMetaUrl, {
+          Authorization: `OAuth ${token}`,
+        });
+
+        const downloadUrl = metaResp.data?.result?.downloadUrl;
+        if (metaResp.status === 200 && downloadUrl) {
+          const textResp = await getRequestIPv4(downloadUrl, {}, false);
+          if (textResp.status === 200 && textResp.raw && textResp.raw.trim()) {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'private, max-age=3600' });
+            res.end(
+              JSON.stringify({
+                content: textResp.raw,
+                format: fmt,
+                writers: metaResp.data?.result?.writers || [],
+              })
+            );
+            return;
+          }
+        }
+      }
+
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Lyrics not found' }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: String(err) }));
+    }
+    return;
+  }
+
   // 3. Audio Streaming Proxy with Range Support (/api/stream)
   if (pathname === '/api/stream') {
     const trackId = reqUrl.searchParams.get('trackId');
     const token = reqUrl.searchParams.get('token') || req.headers.authorization?.replace(/^OAuth\s+/, '');
+    const quality = reqUrl.searchParams.get('quality') || 'hq_320';
+    const codecs = reqUrl.searchParams.get('codecs') || '';
 
     if (!trackId) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -163,42 +440,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
-      const infoResp = await getJsonIPv4(`https://api.music.yandex.net/tracks/${trackId}/download-info`, {
-        Authorization: `OAuth ${token}`,
-      });
-
-      if (infoResp.status !== 200 || !infoResp.data?.result) {
-        res.writeHead(infoResp.status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Failed to fetch download-info from Yandex', details: infoResp.raw || infoResp.data }));
-        return;
-      }
-
-      const results = infoResp.data.result;
-      if (!Array.isArray(results) || results.length === 0) {
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'No download info found' }));
-        return;
-      }
-
-      const best =
-        results
-          .filter((r) => r.codec === 'mp3')
-          .sort((a, b) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0))[0] || results[0];
-
-      const downloadInfoUrl = best.downloadInfoUrl || best.download_info_url;
-      const jsonUrl = downloadInfoUrl.includes('?') ? `${downloadInfoUrl}&format=json` : `${downloadInfoUrl}?format=json`;
-      const jsonResp = await getJsonIPv4(jsonUrl);
-      const { host, path: audioPath, ts } = jsonResp.data || {};
-
-      if (!host || !audioPath || !ts) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Incomplete download parameters', details: jsonResp.raw || jsonResp.data }));
-        return;
-      }
-
-      const pathClean = audioPath.replace(/^\//, '');
-      const sign = crypto.createHash('md5').update(`${SECRET}${pathClean}${ts}`).digest('hex');
-      const directUrl = `https://${host}/get-mp3/${sign}/${ts}${audioPath}`;
+      const resolved = await resolveTrackStream(trackId, token, quality, codecs);
 
       // Forward Range request from browser audio player
       const forwardHeaders = {};
@@ -207,28 +449,42 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Stream audio directly from storage node, following redirects
-      const audioRes = await streamWithRedirect(directUrl, forwardHeaders);
+      const audioRes = await streamWithRedirect(resolved.directUrl, forwardHeaders);
 
-      const audioMime = directUrl.includes('.flac') || directUrl.includes('/flac/') ? 'audio/flac' : 'audio/mpeg';
       const responseHeaders = {
-        'Content-Type': audioMime,
+        'Content-Type': resolved.mime || mimeFromCodecAndUrl(resolved.codec, resolved.directUrl),
         'Accept-Ranges': 'bytes',
+        'X-Audio-Codec': resolved.codec || 'mp3',
+        'X-Audio-Bitrate': String(resolved.bitrate || 320),
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
         'Access-Control-Allow-Headers': 'Range, Authorization',
+        'Access-Control-Expose-Headers': 'X-Audio-Codec, X-Audio-Bitrate, Content-Range, Content-Length',
       };
 
       if (audioRes.headers['content-range']) responseHeaders['Content-Range'] = audioRes.headers['content-range'];
       if (audioRes.headers['content-length']) responseHeaders['Content-Length'] = audioRes.headers['content-length'];
 
       res.writeHead(audioRes.statusCode || 200, responseHeaders);
+
+      // Prevent upstream socket leaks when client aborts/skips tracks rapidly
+      const cleanupUpstream = () => {
+        if (!audioRes.destroyed) audioRes.destroy();
+      };
+      req.on('close', cleanupUpstream);
+      res.on('close', cleanupUpstream);
+      audioRes.on('error', (streamErr) => {
+        console.error(`[Audio Upstream Error] trackId=${trackId}:`, streamErr.message);
+        if (!res.writableEnded) res.end();
+      });
+
       audioRes.pipe(res);
       return;
     } catch (err) {
       console.error(`[Stream Error] trackId=${trackId}:`, err);
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-        res.end(JSON.stringify({ error: String(err) }));
+        res.writeHead(err.status || 500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: err.message || String(err), details: err.details }));
       }
       return;
     }
@@ -281,6 +537,10 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         res.end(JSON.stringify({ error: 'Proxy request failed: ' + err.message }));
       }
+    });
+
+    req.on('close', () => {
+      if (!proxyReq.destroyed) proxyReq.destroy();
     });
 
     req.pipe(proxyReq);

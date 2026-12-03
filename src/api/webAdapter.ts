@@ -13,6 +13,10 @@ import type {
   Album,
   Artist,
   LyricLine,
+  ArtistDetails,
+  AlbumDetails,
+  StreamInfo,
+  AppUpdateInfo,
 } from '../types';
 import { md5 } from '../utils/md5';
 
@@ -110,9 +114,16 @@ export function parseTrack(val: any): TrackItem | null {
   const title = val.title || 'Без названия';
   const duration_ms = val.durationMs || 0;
   const cover_uri = val.coverUri || val.ogImage || undefined;
-  const artists: string[] = Array.isArray(val.artists)
-    ? val.artists.map((a: any) => a.name).filter(Boolean)
-    : [];
+  const artists: string[] = [];
+  const artist_ids: string[] = [];
+  if (Array.isArray(val.artists)) {
+    for (const a of val.artists) {
+      if (a?.name) {
+        artists.push(a.name);
+        artist_ids.push(a.id != null ? String(a.id) : '');
+      }
+    }
+  }
   let album_title: string | undefined;
   let album_id: string | undefined;
   if (Array.isArray(val.albums) && val.albums.length > 0) {
@@ -127,6 +138,7 @@ export function parseTrack(val: any): TrackItem | null {
     duration_ms,
     cover_uri,
     artists,
+    artist_ids,
     album_title,
     album_id,
     available,
@@ -175,7 +187,7 @@ function parseLrc(lrcContent: string): SyncedLyrics {
   const is_synced = lines.length > 0;
   const finalLines: LyricLine[] = is_synced
     ? lines
-    : rawLines.map((text, idx) => ({ time_ms: idx * 1000, text }));
+    : rawLines.map((text) => ({ time_ms: 0, text }));
 
   return {
     is_synced,
@@ -290,9 +302,77 @@ export async function extractTokenFromCookies(cookies: string): Promise<string> 
   throw new Error('Токен не найден в строке');
 }
 
-export async function getStreamUrl(trackId: string): Promise<string> {
+let cachedSupportedCodecs: string | null = null;
+
+export function detectSupportedWebCodecs(): string {
+  if (cachedSupportedCodecs !== null) return cachedSupportedCodecs;
+  if (typeof document === 'undefined') {
+    cachedSupportedCodecs = 'aac-mp4,mp3';
+    return cachedSupportedCodecs;
+  }
+
+  const audio = document.createElement('audio');
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isAppleWebKit =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    (/Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua));
+
+  const codecs: string[] = [];
+  if (audio.canPlayType('audio/mp4; codecs="fLaC"') !== '') {
+    codecs.push('flac-mp4');
+  }
+  if (!isAppleWebKit && audio.canPlayType('audio/flac') !== '') {
+    codecs.push('flac');
+  }
+  codecs.push('aac-mp4', 'mp3');
+
+  cachedSupportedCodecs = codecs.join(',');
+  return cachedSupportedCodecs;
+}
+
+export function buildWebStreamUrl(trackId: string, quality?: string): string {
   const token = getToken() || '';
-  return `/api/stream?trackId=${encodeURIComponent(trackId)}&token=${encodeURIComponent(token)}`;
+  const resolvedQuality = quality || localStorage.getItem('audio_quality') || 'hq_320';
+  const codecs = detectSupportedWebCodecs();
+  return `/api/stream?trackId=${encodeURIComponent(trackId)}&token=${encodeURIComponent(token)}&quality=${encodeURIComponent(resolvedQuality)}&codecs=${encodeURIComponent(codecs)}`;
+}
+
+export async function getStreamUrl(trackId: string): Promise<string> {
+  return buildWebStreamUrl(trackId);
+}
+
+export async function getStreamInfo(trackId: string): Promise<StreamInfo> {
+  const token = getToken() || '';
+  const quality = localStorage.getItem('audio_quality') || 'hq_320';
+  const codecs = detectSupportedWebCodecs();
+  const url = buildWebStreamUrl(trackId, quality);
+
+  try {
+    const resp = await fetch(
+      `/api/stream-info?trackId=${encodeURIComponent(trackId)}&token=${encodeURIComponent(token)}&quality=${encodeURIComponent(quality)}&codecs=${encodeURIComponent(codecs)}`
+    );
+    if (resp.ok) {
+      const data = await resp.json();
+      return {
+        url,
+        codec: data.codec || 'mp3',
+        bitrate: Number(data.bitrate) || 320,
+        quality: data.quality || quality,
+      };
+    }
+  } catch {}
+
+  return {
+    url,
+    codec: 'mp3',
+    bitrate: quality === 'low_128' ? 128 : quality === 'medium_192' ? 192 : 320,
+    quality,
+  };
+}
+
+export async function getAudioOutputDevice(): Promise<string | null> {
+  return null;
 }
 
 export async function getCacheStats(): Promise<CacheStats> {
@@ -308,7 +388,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v1') {
+        if (k !== 'ym-pwa-v3-aura') {
           await caches.delete(k);
         }
       }
@@ -338,43 +418,46 @@ export async function getLyrics(
     } catch {}
   }
 
-  // 1. Try to fetch track details to query LRCLIB for synced karaoke lyrics
+  // 1. Primary source: open LRCLIB database for millisecond-synced karaoke lyrics
   if (title && artist) {
-    // Exact query
-    let lrcUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(title)}&artist_name=${encodeURIComponent(artist)}`;
-    if (durationSec && durationSec > 0) lrcUrl += `&duration=${durationSec}`;
+    const cleanTitle = title.replace(/\s*\([^)]*\)\s*/g, ' ').trim() || title;
+    const candidateTitles = cleanTitle !== title ? [title, cleanTitle] : [title];
 
-    try {
-      const res = await fetch(lrcUrl);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.syncedLyrics && data.syncedLyrics.trim()) {
-          return parseLrc(data.syncedLyrics);
-        }
-        if (data.plainLyrics && data.plainLyrics.trim()) {
-          return parseLrc(data.plainLyrics);
-        }
-      }
-    } catch {}
+    for (const candidateTitle of candidateTitles) {
+      let lrcUrl = `https://lrclib.net/api/get?track_name=${encodeURIComponent(candidateTitle)}&artist_name=${encodeURIComponent(artist)}`;
+      if (durationSec && durationSec > 0) lrcUrl += `&duration=${durationSec}`;
 
-    // Fuzzy search fallback
-    try {
-      const searchUrl = `https://lrclib.net/api/search?track_name=${encodeURIComponent(title)}&artist_name=${encodeURIComponent(artist)}`;
-      const searchRes = await fetch(searchUrl);
-      if (searchRes.ok) {
-        const list = await searchRes.json();
-        if (Array.isArray(list) && list.length > 0) {
-          const withSync = list.find((item: any) => item.syncedLyrics && item.syncedLyrics.trim());
-          if (withSync) {
-            return parseLrc(withSync.syncedLyrics);
+      try {
+        const res = await fetch(lrcUrl);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.syncedLyrics && data.syncedLyrics.trim()) {
+            return parseLrc(data.syncedLyrics);
           }
-          const withPlain = list.find((item: any) => item.plainLyrics && item.plainLyrics.trim());
-          if (withPlain) {
-            return parseLrc(withPlain.plainLyrics);
+          if (data.plainLyrics && data.plainLyrics.trim()) {
+            return parseLrc(data.plainLyrics);
           }
         }
-      }
-    } catch {}
+      } catch {}
+
+      try {
+        const searchUrl = `https://lrclib.net/api/search?track_name=${encodeURIComponent(candidateTitle)}&artist_name=${encodeURIComponent(artist)}`;
+        const searchRes = await fetch(searchUrl);
+        if (searchRes.ok) {
+          const list = await searchRes.json();
+          if (Array.isArray(list) && list.length > 0) {
+            const withSync = list.find((item: any) => item.syncedLyrics && item.syncedLyrics.trim());
+            if (withSync) {
+              return parseLrc(withSync.syncedLyrics);
+            }
+            const withPlain = list.find((item: any) => item.plainLyrics && item.plainLyrics.trim());
+            if (withPlain) {
+              return parseLrc(withPlain.plainLyrics);
+            }
+          }
+        }
+      } catch {}
+    }
   }
 
   // 2. Fallback: Yandex /supplement endpoint for official lyrics
@@ -588,14 +671,40 @@ export async function getLanding(): Promise<LandingData> {
   try {
     const releasesData = await ymFetch('/landing3/new-releases');
     const newReleasesArr = releasesData.result?.newReleases || [];
-    for (const alb of newReleasesArr) {
-      if (alb.id) {
-        const id = String(alb.id);
-        const title = alb.title || 'Новый релиз';
-        const year = alb.year;
-        const cover_uri = alb.coverUri || alb.ogImage;
-        const artist_name = alb.artists?.[0]?.name;
-        new_releases.push({ id, title, year, cover_uri, artist_name });
+    const missingIds: string[] = [];
+
+    for (const item of newReleasesArr) {
+      if (typeof item === 'number' || typeof item === 'string') {
+        missingIds.push(String(item));
+      } else if (item && typeof item === 'object' && item.id) {
+        new_releases.push({
+          id: String(item.id),
+          title: item.title || 'Новый релиз',
+          year: item.year,
+          cover_uri: item.coverUri || item.ogImage,
+          artist_name: item.artists?.[0]?.name,
+          artist_id: item.artists?.[0]?.id != null ? String(item.artists[0].id) : undefined,
+          track_count: item.trackCount,
+        });
+      }
+    }
+
+    if (missingIds.length > 0 && new_releases.length === 0) {
+      const idsQuery = missingIds.slice(0, 20).join(',');
+      const albumsData = await ymFetch(`/albums?album-ids=${encodeURIComponent(idsQuery)}`);
+      const albumsList = Array.isArray(albumsData.result) ? albumsData.result : [];
+      for (const alb of albumsList) {
+        if (alb?.id) {
+          new_releases.push({
+            id: String(alb.id),
+            title: alb.title || 'Новый релиз',
+            year: alb.year,
+            cover_uri: alb.coverUri || alb.ogImage,
+            artist_name: alb.artists?.[0]?.name,
+            artist_id: alb.artists?.[0]?.id != null ? String(alb.artists[0].id) : undefined,
+            track_count: alb.trackCount,
+          });
+        }
       }
     }
   } catch {}
@@ -673,6 +782,8 @@ export async function searchMusic(query: string): Promise<SearchResults> {
         year: alb.year,
         cover_uri: alb.coverUri || alb.ogImage,
         artist_name: alb.artists?.[0]?.name,
+        artist_id: alb.artists?.[0]?.id != null ? String(alb.artists[0].id) : undefined,
+        track_count: alb.trackCount,
       });
     }
   }
@@ -742,4 +853,176 @@ export async function saveEqualizer(settingsJson: string): Promise<void> {
 
 export async function loadEqualizer(): Promise<string | null> {
   return localStorage.getItem('equalizer_settings');
+}
+
+function parseArtistDto(a: any): Artist {
+  return {
+    id: String(a.id),
+    name: a.name || 'Артист',
+    cover_uri: a.cover?.uri || a.ogImage,
+    genres: Array.isArray(a.genres) ? a.genres : [],
+  };
+}
+
+function parseAlbumDto(alb: any): Album {
+  return {
+    id: String(alb.id),
+    title: alb.title || 'Альбом',
+    year: alb.year,
+    cover_uri: alb.coverUri || alb.ogImage,
+    artist_name: alb.artists?.[0]?.name,
+    artist_id: alb.artists?.[0]?.id != null ? String(alb.artists[0].id) : undefined,
+    track_count: alb.trackCount,
+  };
+}
+
+export async function getArtistDetails(artistId: string): Promise<ArtistDetails> {
+  const data = await ymFetch(`/artists/${encodeURIComponent(artistId)}/brief-info`);
+  const r = data.result || {};
+  const artist = parseArtistDto(r.artist || { id: artistId, name: 'Артист' });
+
+  const popular_tracks: TrackItem[] = [];
+  for (const t of r.popularTracks || []) {
+    const parsed = parseTrack(t);
+    if (parsed) popular_tracks.push(parsed);
+  }
+
+  const albums: Album[] = (r.albums || []).filter((a: any) => a?.id).map(parseAlbumDto);
+  const also_albums: Album[] = (r.alsoAlbums || []).filter((a: any) => a?.id).map(parseAlbumDto);
+  const similar_artists: Artist[] = (r.similarArtists || []).filter((a: any) => a?.id).map(parseArtistDto);
+
+  const likes_count = r.stats?.lastMonthListeners ?? r.artist?.counts?.tracks ?? undefined;
+  const ratings = r.ratings
+    ? {
+        month: Number(r.ratings.month) || 0,
+        week: r.ratings.week != null ? Number(r.ratings.week) : undefined,
+        day: r.ratings.day != null ? Number(r.ratings.day) : undefined,
+      }
+    : undefined;
+
+  return {
+    artist,
+    popular_tracks,
+    albums,
+    also_albums,
+    similar_artists,
+    likes_count: r.artist?.likesCount ?? likes_count,
+    ratings,
+    description: r.artist?.description?.text || r.description,
+  };
+}
+
+export async function getAlbumDetails(albumId: string): Promise<AlbumDetails> {
+  const data = await ymFetch(`/albums/${encodeURIComponent(albumId)}/with-tracks`);
+  const r = data.result || {};
+  const album = parseAlbumDto(r);
+  const artists: Artist[] = (r.artists || []).filter((a: any) => a?.id).map(parseArtistDto);
+
+  const tracks: TrackItem[] = [];
+  for (const vol of r.volumes || []) {
+    if (Array.isArray(vol)) {
+      for (const t of vol) {
+        const parsed = parseTrack(t);
+        if (parsed) tracks.push(parsed);
+      }
+    }
+  }
+
+  return {
+    album,
+    artists,
+    tracks,
+    genre: r.genre,
+    description: r.description,
+    likes_count: r.likesCount,
+    track_count: r.trackCount ?? tracks.length,
+  };
+}
+
+export async function getLikedAlbumIds(): Promise<string[]> {
+  const uid = getStoredUid();
+  if (!uid) return [];
+  try {
+    const data = await ymFetch(`/users/${uid}/likes/albums`);
+    const list = Array.isArray(data.result) ? data.result : [];
+    return list
+      .map((item: any) => item?.id ?? item?.album?.id)
+      .filter((id: any) => id != null)
+      .map(String);
+  } catch {
+    return [];
+  }
+}
+
+export async function likeAlbum(albumId: string): Promise<void> {
+  const uid = getStoredUid();
+  if (!uid) throw new Error('Не авторизован');
+  await ymFetch(`/users/${uid}/likes/albums/add-multiple?album-ids=${encodeURIComponent(albumId)}`, {
+    method: 'POST',
+  });
+}
+
+export async function unlikeAlbum(albumId: string): Promise<void> {
+  const uid = getStoredUid();
+  if (!uid) throw new Error('Не авторизован');
+  await ymFetch(`/users/${uid}/likes/albums/remove?album-ids=${encodeURIComponent(albumId)}`, {
+    method: 'POST',
+  });
+}
+
+function isNewerSemver(current: string, latest: string): boolean {
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^[vV]/, '')
+      .split(/[-+]/)[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const c = parse(current);
+  const l = parse(latest);
+  const len = Math.max(c.length, l.length);
+  for (let i = 0; i < len; i++) {
+    if ((l[i] || 0) > (c[i] || 0)) return true;
+    if ((l[i] || 0) < (c[i] || 0)) return false;
+  }
+  return false;
+}
+
+export async function checkGithubRelease(): Promise<AppUpdateInfo> {
+  const current_version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0';
+  const resp = await fetch('https://api.github.com/repos/dzhanmar1/YM/releases/latest', {
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+
+  if (resp.status === 404) {
+    return {
+      current_version,
+      latest_version: current_version,
+      has_update: false,
+      release_notes: 'Опубликованных релизов пока нет.',
+      html_url: 'https://github.com/dzhanmar1/YM/releases',
+      source: 'github',
+    };
+  }
+
+  if (!resp.ok) {
+    throw new Error(`GitHub API вернул статус ${resp.status}`);
+  }
+
+  const data = await resp.json();
+  const latest_version = String(data.tag_name || current_version).replace(/^[vV]/, '');
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const chosenAsset = assets[0];
+
+  return {
+    current_version,
+    latest_version,
+    has_update: isNewerSemver(current_version, latest_version),
+    release_notes: data.body || '',
+    published_at: data.published_at,
+    download_url: chosenAsset?.browser_download_url,
+    html_url: data.html_url || 'https://github.com/dzhanmar1/YM/releases',
+    asset_name: chosenAsset?.name,
+    source: 'github',
+  };
 }

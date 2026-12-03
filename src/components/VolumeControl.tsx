@@ -8,7 +8,10 @@ interface VolumeControlProps {
 }
 
 export const VolumeControl = React.memo(function VolumeControl({ width = 86, className = '' }: VolumeControlProps) {
-  const { volume, isMuted, setVolume, toggleMute } = usePlayerStore();
+  const volume = usePlayerStore((s) => s.volume);
+  const isMuted = usePlayerStore((s) => s.isMuted);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const toggleMute = usePlayerStore((s) => s.toggleMute);
   const [isHovered, setIsHovered] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const trackRef = useRef<HTMLDivElement | null>(null);

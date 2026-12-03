@@ -37,41 +37,106 @@ export function DynamicTrackWaveform({
   onSeek,
 }: DynamicTrackWaveformProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const barRefs = useRef<(HTMLDivElement | null)[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
-  const [liveFreqs, setLiveFreqs] = useState<number[]>([]);
 
   const baseHeights = useMemo(() => generateTrackWaveform(trackId || 'default', 32), [trackId]);
 
-  // Live animation loop for dancing audio bars when playing
+  // Direct DOM animation loop (~24fps) without React state updates; pauses when hidden or off-screen
   useEffect(() => {
+    const resetBars = () => {
+      for (let i = 0; i < baseHeights.length; i++) {
+        const el = barRefs.current[i];
+        if (el) el.style.height = `${baseHeights[i]}px`;
+      }
+    };
+
     if (!isPlaying) {
-      setLiveFreqs([]);
+      resetBars();
       return;
     }
 
-    let animId: number;
-    const update = () => {
-      const data = audioVisualizer.getFrequencyData();
-      if (data.length > 0) {
-        const sampled: number[] = [];
-        const step = Math.max(1, Math.floor(data.length / baseHeights.length));
-        for (let i = 0; i < baseHeights.length; i++) {
-          sampled.push((data[i * step] || 0) / 255);
-        }
-        setLiveFreqs(sampled);
-      } else {
-        // Fallback synthetic wave animation if Web Audio analyser is quiet
-        const t = performance.now() * 0.006;
-        const synth = baseHeights.map((_, i) => Math.sin(t + i * 0.4) * 0.25 + 0.25);
-        setLiveFreqs(synth);
+    let animId: number | null = null;
+    let isInViewport = true;
+    let lastTick = 0;
+
+    const stopLoop = () => {
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
       }
+    };
+
+    const update = (now: number) => {
+      if (document.visibilityState === 'hidden' || !isInViewport) {
+        animId = null;
+        return;
+      }
+
+      if (now - lastTick >= 42) {
+        lastTick = now;
+        const data = audioVisualizer.isReady() ? audioVisualizer.getFrequencyData() : null;
+        if (data && data.length > 0) {
+          const step = Math.max(1, Math.floor(data.length / baseHeights.length));
+          for (let i = 0; i < baseHeights.length; i++) {
+            const amp = (data[i * step] || 0) / 255;
+            const el = barRefs.current[i];
+            if (el) {
+              el.style.height = `${Math.max(6, Math.min(32, baseHeights[i] + amp * 12))}px`;
+            }
+          }
+        } else {
+          // Gentle procedural fallback when Web Audio is bypassed (e.g. iOS native mode)
+          const t = now * 0.0055;
+          for (let i = 0; i < baseHeights.length; i++) {
+            const amp = Math.sin(t + i * 0.45) * 0.25 + 0.25;
+            const el = barRefs.current[i];
+            if (el) {
+              el.style.height = `${Math.max(6, Math.min(32, baseHeights[i] + amp * 10))}px`;
+            }
+          }
+        }
+      }
+
       animId = requestAnimationFrame(update);
     };
 
-    animId = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(animId);
-  }, [isPlaying, baseHeights.length]);
+    const startLoop = () => {
+      if (animId === null && document.visibilityState === 'visible' && isInViewport) {
+        animId = requestAnimationFrame(update);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    let observer: IntersectionObserver | null = null;
+    if (containerRef.current && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          isInViewport = entries[0]?.isIntersecting ?? true;
+          if (!isInViewport) stopLoop();
+          else startLoop();
+        },
+        { threshold: 0.05 }
+      );
+      observer.observe(containerRef.current);
+    }
+
+    startLoop();
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      observer?.disconnect();
+    };
+  }, [isPlaying, baseHeights]);
 
   const currentRatio = duration > 0 ? currentTime / duration : 0;
   const activeRatio = isDragging && dragRatio !== null ? dragRatio : currentRatio;
@@ -118,12 +183,6 @@ export function DynamicTrackWaveform({
       {baseHeights.map((baseH, idx) => {
         const barRatio = idx / (baseHeights.length - 1);
         const isPassed = activeRatio >= barRatio;
-        const liveAmp = liveFreqs[idx] || 0;
-
-        // Dynamic height modulation when playing
-        const dynamicH = isPlaying
-          ? Math.max(6, Math.min(32, baseH + liveAmp * 12))
-          : baseH;
 
         return (
           <div
@@ -131,13 +190,16 @@ export function DynamicTrackWaveform({
             className="flex-1 flex items-center justify-center h-full min-w-[2px]"
           >
             <div
-              className={`w-full max-w-[4px] rounded-full transition-all duration-75 ${
+              ref={(el) => {
+                barRefs.current[idx] = el;
+              }}
+              className={`w-full max-w-[4px] rounded-full transition-[background-color,transform] duration-75 ${
                 isPassed
                   ? 'bg-accent shadow-[0_0_8px_rgba(255,59,92,0.6)]'
                   : 'bg-dark-surface-container-highest group-hover:bg-dark-outline'
               }`}
               style={{
-                height: `${dynamicH}px`,
+                height: `${baseH}px`,
                 transform: isPassed ? 'scaleY(1)' : 'scaleY(0.95)',
               }}
             />

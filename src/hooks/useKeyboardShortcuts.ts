@@ -2,20 +2,6 @@ import { useEffect } from 'react';
 import { usePlayerStore } from '../store/playerStore';
 
 export function useKeyboardShortcuts() {
-  const {
-    currentTrack,
-    currentTime,
-    duration,
-    volume,
-    togglePlay,
-    playNext,
-    playPrev,
-    toggleLike,
-    toggleMute,
-    seek,
-    setVolume,
-  } = usePlayerStore();
-
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore when typing inside input elements or contenteditable
@@ -28,6 +14,20 @@ export function useKeyboardShortcuts() {
       ) {
         return;
       }
+
+      const {
+        currentTrack,
+        currentTime,
+        duration,
+        volume,
+        togglePlay,
+        playNext,
+        playPrev,
+        toggleLike,
+        toggleMute,
+        seek,
+        setVolume,
+      } = usePlayerStore.getState();
 
       // Space: Play / Pause
       if (e.code === 'Space') {
@@ -51,7 +51,7 @@ export function useKeyboardShortcuts() {
       }
 
       // ArrowRight: Seek forward 5s
-      if (e.code === 'ArrowRight' && !e.shiftKey) {
+      if (e.code === 'ArrowRight' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         const nextTime = Math.min(duration || Infinity, currentTime + 5);
         seek(nextTime);
@@ -59,7 +59,7 @@ export function useKeyboardShortcuts() {
       }
 
       // ArrowLeft: Seek backward 5s
-      if (e.code === 'ArrowLeft' && !e.shiftKey) {
+      if (e.code === 'ArrowLeft' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         const prevTime = Math.max(0, currentTime - 5);
         seek(prevTime);
@@ -97,17 +97,5 @@ export function useKeyboardShortcuts() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    currentTrack,
-    currentTime,
-    duration,
-    volume,
-    togglePlay,
-    playNext,
-    playPrev,
-    toggleLike,
-    toggleMute,
-    seek,
-    setVolume,
-  ]);
+  }, []);
 }

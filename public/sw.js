@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ym-pwa-v2-aura';
+const CACHE_NAME = 'ym-pwa-v3-aura';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -37,12 +37,15 @@ self.addEventListener('fetch', (event) => {
   // Ignore non-http requests (chrome-extension://, blob:, etc.)
   if (!url.protocol.startsWith('http')) return;
 
-  // 1. Never cache streaming audio, range requests, or audio API
+  // 1. Never cache streaming audio, range requests, lyrics, or external artwork/API (iOS 50MB CacheStorage quota safety)
   if (
     event.request.headers.has('range') ||
     url.pathname.includes('/stream') ||
+    url.pathname.includes('/api/lyrics') ||
     url.pathname.includes('/get-mp3') ||
-    url.hostname.includes('storage.mds.yandex.net')
+    url.hostname.includes('storage.mds.yandex.net') ||
+    url.hostname.includes('avatars.yandex.net') ||
+    url.hostname.includes('lrclib.net')
   ) {
     return;
   }
@@ -80,7 +83,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Static assets (Vite hashed JS/CSS chunks): Cache-First
+  // 4. Static assets (only same-origin assets or Google Fonts): Cache-First
+  const isSameOrigin = url.origin === self.location.origin;
+  const isGoogleFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+  if (!isSameOrigin && !isGoogleFont) {
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {

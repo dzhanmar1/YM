@@ -12,13 +12,18 @@ import {
   Info,
   Radio,
   Download,
+  RefreshCw,
+  ExternalLink,
+  Loader2,
 } from 'lucide-react';
 import * as api from '../api';
 import { isTauri } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { useAuthStore } from '../store/authStore';
 import { useWindowStore } from '../store/windowStore';
 import { useEqualizerStore } from '../store/equalizerStore';
 import { usePlayerStore } from '../store/playerStore';
+import { useUpdaterStore } from '../store/updaterStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import type { CacheStats, AudioQuality } from '../types';
@@ -26,17 +31,30 @@ import type { CacheStats, AudioQuality } from '../types';
 export function SettingsPage() {
   const isMobile = useIsMobile();
   const { isInstallable, isInstalled, promptInstall } = usePwaInstall();
-  const { status, logout } = useAuthStore();
-  const {
-    audioQuality,
-    setAudioQuality,
-    closeToTray,
-    setCloseToTray,
-    redWatchEnabled,
-    setRedWatchEnabled,
-  } = useWindowStore();
-  const { setModalOpen: setEqModalOpen } = useEqualizerStore();
-  const { history, clearHistory } = usePlayerStore();
+  const status = useAuthStore((s) => s.status);
+  const logout = useAuthStore((s) => s.logout);
+
+  const audioQuality = useWindowStore((s) => s.audioQuality);
+  const setAudioQuality = useWindowStore((s) => s.setAudioQuality);
+  const closeToTray = useWindowStore((s) => s.closeToTray);
+  const setCloseToTray = useWindowStore((s) => s.setCloseToTray);
+  const redWatchEnabled = useWindowStore((s) => s.redWatchEnabled);
+  const setRedWatchEnabled = useWindowStore((s) => s.setRedWatchEnabled);
+
+  const setEqModalOpen = useEqualizerStore((s) => s.setModalOpen);
+
+  const historyCount = usePlayerStore((s) => s.history.length);
+  const clearHistory = usePlayerStore((s) => s.clearHistory);
+
+  const updateStatus = useUpdaterStore((s) => s.status);
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const updateProgress = useUpdaterStore((s) => s.progress);
+  const updateError = useUpdaterStore((s) => s.error);
+  const downloadedInstallerPath = useUpdaterStore((s) => s.downloadedInstallerPath);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
+
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0';
 
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -151,9 +169,14 @@ export function SettingsPage() {
         <div className="flex flex-col gap-2">
           {[
             {
+              id: 'lossless',
+              title: 'Lossless (FLAC / FLAC-MP4)',
+              desc: 'Максимальное качество без потерь (подписка Плюс, кодек по платформе)',
+            },
+            {
               id: 'hq_320',
-              title: 'Высокое качество (HQ 320 kbps / FLAC)',
-              desc: 'Кристально чистый звук без компромиссов',
+              title: 'Высокое качество (320 kbps)',
+              desc: 'Чёткий звук MP3/AAC 320 kbps без избыточного трафика',
             },
             {
               id: 'medium_192',
@@ -211,7 +234,7 @@ export function SettingsPage() {
         <div className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40">
           <div className="flex flex-col min-w-0">
             <span className="font-title text-title-sm text-dark-on-surface truncate">
-              {history.length > 0 ? `${history.length} треков сохранено` : 'История пуста'}
+              {historyCount > 0 ? `${historyCount} треков сохранено` : 'История пуста'}
             </span>
             <span className="font-body text-label-xs text-muted truncate">
               Хранится локально в кэше текущей сессии
@@ -221,7 +244,7 @@ export function SettingsPage() {
           <button
             type="button"
             onClick={handleClearHistory}
-            disabled={history.length === 0}
+            disabled={historyCount === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40"
           >
             {historyCleared ? (
@@ -393,6 +416,104 @@ export function SettingsPage() {
         </>
       )}
 
+      {/* App Updates & Version Section */}
+      <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Download size={16} className="text-accent" />
+            <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+              Обновления и версия
+            </h2>
+          </div>
+          <span className="px-2 py-0.5 rounded bg-dark-surface-container border border-dark-outline-variant text-accent font-mono text-[10px]">
+            v{appVersion}
+          </span>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40">
+          <div className="min-w-0">
+            <div className="font-title text-title-sm text-dark-on-surface">
+              {updateStatus === 'available' && updateInfo
+                ? `Доступна версия ${updateInfo.latest_version}`
+                : updateStatus === 'downloading'
+                ? `Загрузка обновления... ${updateProgress}%`
+                : updateStatus === 'ready'
+                ? 'Обновление готово к установке'
+                : updateStatus === 'up-to-date'
+                ? 'Установлена актуальная версия'
+                : updateStatus === 'error'
+                ? 'Ошибка проверки обновлений'
+                : `YM Aura v2 (${isTauri() ? 'Desktop' : 'Web / PWA'})`}
+            </div>
+            {updateError && (
+              <p className="font-body text-label-xs text-rose-400 mt-0.5 break-words">{updateError}</p>
+            )}
+            {downloadedInstallerPath && (
+              <p className="font-mono text-[10px] text-emerald-400 mt-1 break-all">
+                Файл сохранён: {downloadedInstallerPath}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => checkForUpdates(false)}
+              disabled={updateStatus === 'checking' || updateStatus === 'downloading'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface hover:border-accent/50 bg-dark-surface-container text-label-sm disabled:opacity-50 transition-all cursor-pointer"
+            >
+              {updateStatus === 'checking' ? (
+                <Loader2 size={14} className="animate-spin text-accent" />
+              ) : (
+                <RefreshCw size={14} />
+              )}
+              <span>Проверить</span>
+            </button>
+
+            {updateStatus === 'available' && updateInfo && (
+              <button
+                type="button"
+                onClick={installUpdate}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-label-sm font-semibold shadow-sm transition-all cursor-pointer"
+              >
+                <Download size={14} />
+                <span>{updateInfo.source === 'tauri' ? 'Установить' : 'Скачать'}</span>
+              </button>
+            )}
+
+            {updateInfo?.html_url && (
+              <button
+                type="button"
+                onClick={() => {
+                  const u = updateInfo.html_url!;
+                  if (isTauri()) openUrl(u).catch(() => window.open(u, '_blank'));
+                  else window.open(u, '_blank');
+                }}
+                title="Открыть на GitHub"
+                className="p-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container cursor-pointer"
+              >
+                <ExternalLink size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {updateStatus === 'downloading' && (
+          <div className="w-full h-1.5 rounded-full bg-dark-surface-container overflow-hidden">
+            <div
+              className="h-full bg-accent transition-all duration-150"
+              style={{ width: `${updateProgress}%` }}
+            />
+          </div>
+        )}
+
+        {updateStatus === 'available' && updateInfo?.release_notes && (
+          <pre className="whitespace-pre-wrap font-body text-xs text-muted bg-dark-surface-container/60 border border-dark-outline-variant/40 rounded-lg p-3 max-h-32 overflow-y-auto">
+            {updateInfo.release_notes}
+          </pre>
+        )}
+      </section>
+
       {/* Technology & Version Stack */}
       <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 font-mono text-label-xs text-muted leading-relaxed flex flex-col gap-1.5">
         <div className="flex items-center justify-between mb-1">
@@ -401,13 +522,13 @@ export function SettingsPage() {
             <span>Спецификация клиента</span>
           </div>
           <span className="px-2 py-0.5 rounded bg-dark-surface-container border border-dark-outline-variant text-accent font-mono text-[10px]">
-            YM Desktop v0.2.0 Aura v2
+            YM v{appVersion} Aura v2
           </span>
         </div>
         <div>• Ядро: Rust 2021 + Tauri v2 + React 19 + Tailwind v3.4</div>
         <div>• Дизайн-система: YM Aura v2 (Google Stitch)</div>
         <div>• API: yandex-music v0.7.0 + Axum Streaming Proxy</div>
-        <div>• Аудио: Web Audio API Lossless + LRC Karaoke Stream</div>
+        <div>• Аудио: Web Audio API / Native FLAC-MP4 + LRC Karaoke</div>
       </section>
     </div>
   );

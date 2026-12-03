@@ -4,7 +4,7 @@ import { usePlayerStore } from '../store/playerStore';
 
 interface AmbientBackgroundVisualizerProps {
   coverUrl?: string | null;
-  accentColor?: string; // defaults to #a3021a
+  accentColor?: string; // defaults to #FF3B5C (Aura v2 accent)
   opacity?: number;
   className?: string;
   style?: React.CSSProperties;
@@ -12,7 +12,7 @@ interface AmbientBackgroundVisualizerProps {
 
 export function AmbientBackgroundVisualizer({
   coverUrl,
-  accentColor = '#a3021a',
+  accentColor = '#FF3B5C',
   opacity = 0.55,
   className = '',
   style,
@@ -32,7 +32,8 @@ export function AmbientBackgroundVisualizer({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
+    let animId: number | null = null;
+    let lastTick = 0;
 
     const handleResize = () => {
       // Use lower resolution for canvas to maximize performance with CSS blur
@@ -48,15 +49,47 @@ export function AmbientBackgroundVisualizer({
     handleResize();
     window.addEventListener('resize', handleResize);
 
-    const render = () => {
+    const stopLoop = () => {
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+    };
+
+    const render = (now: number) => {
+      if (document.visibilityState === 'hidden') {
+        animId = null;
+        return;
+      }
+
+      // Throttle canvas fluid updates to ~30fps to reduce mobile GPU pressure
+      if (now - lastTick < 32 && lastTick !== 0) {
+        animId = requestAnimationFrame(render);
+        return;
+      }
+      lastTick = now;
+
       const w = canvas.width;
       const h = canvas.height;
 
-      // Read real-time audio energy
-      const energy = audioVisualizer.getEnergy(isPlaying);
-      const targetBass = isPlaying ? energy.bass : 0;
-      const targetMid = isPlaying ? energy.mid : 0;
-      const targetTreble = isPlaying ? energy.treble : 0;
+      let targetBass = 0;
+      let targetMid = 0;
+      let targetTreble = 0;
+
+      if (isPlaying) {
+        if (audioVisualizer.isReady()) {
+          const energy = audioVisualizer.getEnergy(true);
+          targetBass = energy.bass;
+          targetMid = energy.mid;
+          targetTreble = energy.treble;
+        } else {
+          // Gentle procedural breathing on iOS when Web Audio is bypassed
+          const tSynth = now * 0.0018;
+          targetBass = 0.24 + Math.sin(tSynth) * 0.1;
+          targetMid = 0.2 + Math.cos(tSynth * 0.8) * 0.08;
+          targetTreble = 0.15 + Math.sin(tSynth * 1.3) * 0.06;
+        }
+      }
 
       // Exponential moving average for liquid-smooth transitions
       smoothBassRef.current += (targetBass - smoothBassRef.current) * 0.12;
@@ -67,8 +100,8 @@ export function AmbientBackgroundVisualizer({
 
       ctx.clearRect(0, 0, w, h);
 
-      // Deep dark background
-      ctx.fillStyle = '#060606';
+      // Aura v2 midnight surface background (#10131C)
+      ctx.fillStyle = '#10131C';
       ctx.fillRect(0, 0, w, h);
 
       const bassVal = smoothBassRef.current;
@@ -76,45 +109,45 @@ export function AmbientBackgroundVisualizer({
       const trebleVal = smoothTrebleRef.current;
       const t = phaseRef.current;
 
-      // Center Blob: Primary Deep Crimson Pulse (#a3021a)
+      // Center Blob: Aura v2 Crimson Pulse (#FF3B5C)
       const cx1 = w * 0.38 + Math.cos(t * 1.1) * (w * 0.12);
       const cy1 = h * 0.45 + Math.sin(t * 0.9) * (h * 0.12);
       const r1 = Math.min(w, h) * (0.35 + bassVal * 0.45);
 
       const grad1 = ctx.createRadialGradient(cx1, cy1, 0, cx1, cy1, Math.max(1, r1));
-      grad1.addColorStop(0, `rgba(163, 2, 26, ${0.45 + bassVal * 0.4})`);
-      grad1.addColorStop(0.5, `rgba(120, 1, 18, ${0.25 + bassVal * 0.25})`);
-      grad1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      grad1.addColorStop(0, `rgba(255, 59, 92, ${0.42 + bassVal * 0.36})`);
+      grad1.addColorStop(0.5, `rgba(180, 26, 70, ${0.22 + bassVal * 0.22})`);
+      grad1.addColorStop(1, 'rgba(16, 19, 28, 0)');
 
       ctx.fillStyle = grad1;
       ctx.beginPath();
       ctx.arc(cx1, cy1, r1, 0, Math.PI * 2);
       ctx.fill();
 
-      // Right Blob: Secondary Ruby / Purple Velvet Aura
+      // Right Blob: Deep Indigo / Violet Aura
       const cx2 = w * 0.65 + Math.sin(t * 0.8) * (w * 0.15);
       const cy2 = h * 0.55 + Math.cos(t * 1.2) * (h * 0.14);
       const r2 = Math.min(w, h) * (0.3 + midVal * 0.35);
 
       const grad2 = ctx.createRadialGradient(cx2, cy2, 0, cx2, cy2, Math.max(1, r2));
-      grad2.addColorStop(0, `rgba(180, 12, 38, ${0.35 + midVal * 0.3})`);
-      grad2.addColorStop(0.6, `rgba(90, 2, 16, ${0.18 + midVal * 0.15})`);
-      grad2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      grad2.addColorStop(0, `rgba(120, 41, 201, ${0.34 + midVal * 0.28})`);
+      grad2.addColorStop(0.6, `rgba(56, 30, 128, ${0.18 + midVal * 0.14})`);
+      grad2.addColorStop(1, 'rgba(16, 19, 28, 0)');
 
       ctx.fillStyle = grad2;
       ctx.beginPath();
       ctx.arc(cx2, cy2, r2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Top/Subtle Shimmer Blob: Treble highlight
+      // Top Shimmer Blob: Coral / Rose highlight
       const cx3 = w * 0.5 + Math.cos(t * 0.6) * (w * 0.18);
       const cy3 = h * 0.3 + Math.sin(t * 0.7) * (h * 0.1);
       const r3 = Math.min(w, h) * (0.25 + trebleVal * 0.3);
 
       const grad3 = ctx.createRadialGradient(cx3, cy3, 0, cx3, cy3, Math.max(1, r3));
-      grad3.addColorStop(0, `rgba(220, 30, 55, ${0.25 + trebleVal * 0.35})`);
-      grad3.addColorStop(0.7, 'rgba(30, 0, 5, 0.08)');
-      grad3.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      grad3.addColorStop(0, `rgba(255, 102, 128, ${0.22 + trebleVal * 0.3})`);
+      grad3.addColorStop(0.7, 'rgba(24, 27, 36, 0.08)');
+      grad3.addColorStop(1, 'rgba(16, 19, 28, 0)');
 
       ctx.fillStyle = grad3;
       ctx.beginPath();
@@ -124,13 +157,31 @@ export function AmbientBackgroundVisualizer({
       // Only schedule next frame if playing or still fading to silence
       if (isPlaying || bassVal > 0.005 || midVal > 0.005 || trebleVal > 0.005) {
         animId = requestAnimationFrame(render);
+      } else {
+        animId = null;
       }
     };
 
-    animId = requestAnimationFrame(render);
+    const startLoop = () => {
+      if (animId === null && document.visibilityState === 'visible') {
+        animId = requestAnimationFrame(render);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    startLoop();
 
     return () => {
-      if (animId) cancelAnimationFrame(animId);
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('resize', handleResize);
     };
   }, [isPlaying, accentColor]);

@@ -1,14 +1,17 @@
+use crate::audio_device;
 use crate::auth;
 use crate::db;
 use crate::http;
 use crate::library;
-use crate::lyrics::SyncedLyrics;
+use crate::lyrics::{self, SyncedLyrics};
 use crate::models::{
-    AuthStatus, CacheStatsDto, LandingDataDto, PlaylistDto, RotorStationDto, SearchResultsDto,
-    TrackItemDto,
+    AlbumDetailsDto, AppUpdateInfoDto, ArtistDetailsDto, AuthStatus, CacheStatsDto, LandingDataDto,
+    PlaylistDto, RotorStationDto, SearchResultsDto, StreamInfoDto, TrackItemDto,
 };
 use crate::proxy;
 use crate::rotor;
+use futures_util::StreamExt;
+use std::io::Write;
 use tauri::{AppHandle, Emitter, Manager};
 
 // ==================== AUTH ====================
@@ -45,6 +48,18 @@ pub fn cmd_get_stream_url(track_id: String) -> String {
 }
 
 #[tauri::command]
+pub async fn cmd_get_stream_info(track_id: String) -> Result<StreamInfoDto, String> {
+    proxy::get_stream_info(&track_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn cmd_get_audio_output_device() -> Option<String> {
+    audio_device::get_default_output_device()
+}
+
+#[tauri::command]
 pub fn cmd_get_cache_stats() -> Result<CacheStatsDto, String> {
     let (count, total_bytes) = db::get_cache_stats().map_err(|e| e.to_string())?;
     let formatted_size = if total_bytes > 1024 * 1024 * 1024 {
@@ -76,7 +91,7 @@ pub async fn cmd_get_lyrics(track_id: String) -> Result<SyncedLyrics, String> {
     let token = auth::get_token().ok_or_else(|| "Не авторизован".to_string())?;
     let client = http::get_http_client();
 
-    // 1. Get track metadata to search in LRCLIB for millisecond-synced lyrics
+    // 1. Primary source: LRCLIB open database for millisecond-synced karaoke lyrics
     let track_info_url = format!("https://api.music.yandex.net/tracks/{}", track_id);
     if let Ok(track_resp) = client
         .get(&track_info_url)
@@ -109,10 +124,9 @@ pub async fn cmd_get_lyrics(track_id: String) -> Result<SyncedLyrics, String> {
                             lrclib_url.push_str(&format!("&duration={}", duration_sec));
                         }
 
-                        // 1a. Try exact get with User-Agent
                         if let Ok(lrc_resp) = client
                             .get(&lrclib_url)
-                            .header("User-Agent", "YMDesktop/0.1.0 (https://github.com/ym-desktop)")
+                            .header("User-Agent", "YMDesktop/0.2.0 (https://github.com/dzhanmar1/YM)")
                             .send()
                             .await
                         {
@@ -120,32 +134,39 @@ pub async fn cmd_get_lyrics(track_id: String) -> Result<SyncedLyrics, String> {
                                 if let Ok(lrc_json) = lrc_resp.json::<serde_json::Value>().await {
                                     if let Some(synced) = lrc_json["syncedLyrics"].as_str() {
                                         if !synced.trim().is_empty() {
-                                            return Ok(crate::lyrics::parse_lrc(synced));
+                                            return Ok(lyrics::parse_lrc(synced));
+                                        }
+                                    }
+                                    if let Some(plain) = lrc_json["plainLyrics"].as_str() {
+                                        if !plain.trim().is_empty() {
+                                            return Ok(lyrics::parse_lrc(plain));
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // 1b. Fallback to LRCLIB search query if exact match failed
                         let search_url = format!(
                             "https://lrclib.net/api/search?track_name={}&artist_name={}",
                             enc_title, enc_artist
                         );
                         if let Ok(search_resp) = client
                             .get(&search_url)
-                            .header("User-Agent", "YMDesktop/0.1.0 (https://github.com/ym-desktop)")
+                            .header("User-Agent", "YMDesktop/0.2.0 (https://github.com/dzhanmar1/YM)")
                             .send()
                             .await
                         {
                             if search_resp.status().is_success() {
                                 if let Ok(search_arr) = search_resp.json::<Vec<serde_json::Value>>().await {
-                                    for item in search_arr {
-                                        if let Some(synced) = item["syncedLyrics"].as_str() {
-                                            if !synced.trim().is_empty() {
-                                                return Ok(crate::lyrics::parse_lrc(synced));
-                                            }
-                                        }
+                                    if let Some(synced) = search_arr.iter().find_map(|item| {
+                                        item["syncedLyrics"].as_str().filter(|s| !s.trim().is_empty())
+                                    }) {
+                                        return Ok(lyrics::parse_lrc(synced));
+                                    }
+                                    if let Some(plain) = search_arr.iter().find_map(|item| {
+                                        item["plainLyrics"].as_str().filter(|s| !s.trim().is_empty())
+                                    }) {
+                                        return Ok(lyrics::parse_lrc(plain));
                                     }
                                 }
                             }
@@ -156,29 +177,42 @@ pub async fn cmd_get_lyrics(track_id: String) -> Result<SyncedLyrics, String> {
         }
     }
 
-    // 2. Fallback: try supplement for plain lyrics from Yandex
+    // 3. Fallback: try /supplement for plain lyrics from Yandex
     let supp_url = format!("https://api.music.yandex.net/tracks/{}/supplement", track_id);
-    let supp_resp = client
+    if let Ok(supp_resp) = client
         .get(&supp_url)
         .header("Authorization", format!("OAuth {}", token))
         .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-
-    if supp_resp.status().is_success() {
-        let supp_json: serde_json::Value = supp_resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(lyrics_val) = supp_json.get("result").and_then(|r| r.get("lyrics")) {
-            let full_text = lyrics_val["fullLyrics"].as_str()
-                .or_else(|| lyrics_val["lyrics"].as_str())
-                .unwrap_or_default();
-            if !full_text.is_empty() {
-                return Ok(crate::lyrics::parse_lrc(full_text));
+    {
+        if supp_resp.status().is_success() {
+            if let Ok(supp_json) = supp_resp.json::<serde_json::Value>().await {
+                if let Some(lyrics_val) = supp_json.get("result").and_then(|r| r.get("lyrics")) {
+                    if let Some(dl) = lyrics_val["downloadUrl"].as_str() {
+                        if let Ok(parsed) = lyrics::fetch_and_parse_lyrics(client, dl).await {
+                            if !parsed.lines.is_empty() {
+                                return Ok(parsed);
+                            }
+                        }
+                    }
+                    let full_text = lyrics_val["fullLyrics"]
+                        .as_str()
+                        .or_else(|| lyrics_val["lyrics"].as_str())
+                        .unwrap_or_default();
+                    if !full_text.trim().is_empty() {
+                        return Ok(lyrics::parse_lrc(full_text));
+                    }
+                }
             }
         }
     }
 
-    Err("Текст песни не найден".to_string())
+    Ok(SyncedLyrics {
+        is_synced: false,
+        lines: Vec::new(),
+        raw_text: String::new(),
+    })
 }
 
 // ==================== ROTOR («МОЯ ВОЛНА») ====================
@@ -198,7 +232,7 @@ pub struct CustomWaveOptions {
 
 #[tauri::command]
 pub async fn cmd_start_custom_wave(
-    options: CustomWaveOptions
+    options: CustomWaveOptions,
 ) -> Result<RotorStationDto, String> {
     let mut station_id = "user:onyourwave".to_string();
     let mut diversity = options.character;
@@ -229,7 +263,6 @@ pub async fn cmd_get_station_tracks(
         .map_err(|e| e.to_string())
 }
 
-
 #[tauri::command]
 pub async fn cmd_send_rotor_feedback(
     station_id: String,
@@ -251,7 +284,7 @@ pub async fn cmd_send_rotor_feedback(
     .map_err(|e| e.to_string())
 }
 
-// ==================== LIBRARY & SEARCH ====================
+// ==================== LIBRARY, ARTISTS, ALBUMS & SEARCH ====================
 
 #[tauri::command]
 pub async fn cmd_get_liked_tracks() -> Result<Vec<TrackItemDto>, String> {
@@ -266,6 +299,21 @@ pub async fn cmd_like_track(track_id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn cmd_unlike_track(track_id: String) -> Result<(), String> {
     library::unlike_track(&track_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_liked_album_ids() -> Result<Vec<String>, String> {
+    library::get_liked_album_ids().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_like_album(album_id: String) -> Result<(), String> {
+    library::like_album(&album_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_unlike_album(album_id: String) -> Result<(), String> {
+    library::unlike_album(&album_id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -290,6 +338,20 @@ pub async fn cmd_get_playlist_tracks(
     } else {
         library::get_playlist_tracks(kind).await.map_err(|e| e.to_string())
     }
+}
+
+#[tauri::command]
+pub async fn cmd_get_artist(artist_id: String) -> Result<ArtistDetailsDto, String> {
+    library::get_artist_details(&artist_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_album(album_id: String) -> Result<AlbumDetailsDto, String> {
+    library::get_album_details(&album_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -338,16 +400,202 @@ pub async fn cmd_load_equalizer() -> Result<Option<String>, String> {
     db::get_setting("equalizer_settings").map_err(|e| e.to_string())
 }
 
+// ==================== APP UPDATES (GITHUB RELEASES FALLBACK) ====================
+
+pub fn is_newer_semver(current: &str, latest: &str) -> bool {
+    let parse_parts = |v: &str| -> Vec<u64> {
+        v.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+
+    let cur = parse_parts(current);
+    let lat = parse_parts(latest);
+    let max_len = cur.len().max(lat.len());
+
+    for i in 0..max_len {
+        let c = *cur.get(i).unwrap_or(&0);
+        let l = *lat.get(i).unwrap_or(&0);
+        if l > c {
+            return true;
+        }
+        if l < c {
+            return false;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+pub async fn cmd_check_github_release() -> Result<AppUpdateInfoDto, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let client = http::get_http_client();
+
+    let resp = client
+        .get("https://api.github.com/repos/dzhanmar1/YM/releases/latest")
+        .header("User-Agent", format!("YM-Desktop/{}", current_version))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка сети при проверке обновлений: {}", e))?;
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(AppUpdateInfoDto {
+            current_version: current_version.clone(),
+            latest_version: current_version,
+            has_update: false,
+            release_notes: "Опубликованных релизов пока нет.".to_string(),
+            published_at: None,
+            download_url: None,
+            html_url: Some("https://github.com/dzhanmar1/YM/releases".to_string()),
+            asset_name: None,
+            source: "github".to_string(),
+        });
+    }
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API вернул статус {}", resp.status()));
+    }
+
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Ошибка чтения ответа GitHub: {}", e))?;
+
+    let tag_name = json["tag_name"]
+        .as_str()
+        .unwrap_or(&current_version)
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+
+    let has_update = is_newer_semver(&current_version, &tag_name);
+    let release_notes = json["body"].as_str().unwrap_or("").to_string();
+    let published_at = json["published_at"].as_str().map(|s| s.to_string());
+    let html_url = json["html_url"].as_str().map(|s| s.to_string());
+
+    let preferred_exts: &[&str] = if cfg!(target_os = "windows") {
+        &[".msi", "-setup.exe", ".exe"]
+    } else if cfg!(target_os = "macos") {
+        &[".dmg", ".app.tar.gz"]
+    } else if cfg!(target_os = "android") {
+        &[".apk"]
+    } else {
+        &[".AppImage", ".deb"]
+    };
+
+    let mut chosen_url: Option<String> = None;
+    let mut chosen_name: Option<String> = None;
+
+    if let Some(assets) = json["assets"].as_array() {
+        'outer: for ext in preferred_exts {
+            for asset in assets {
+                if let (Some(name), Some(dl)) = (
+                    asset["name"].as_str(),
+                    asset["browser_download_url"].as_str(),
+                ) {
+                    if name.to_lowercase().ends_with(&ext.to_lowercase()) {
+                        chosen_name = Some(name.to_string());
+                        chosen_url = Some(dl.to_string());
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(AppUpdateInfoDto {
+        current_version,
+        latest_version: tag_name,
+        has_update,
+        release_notes,
+        published_at,
+        download_url: chosen_url,
+        html_url,
+        asset_name: chosen_name,
+        source: "github".to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn cmd_download_release_asset(
+    app: AppHandle,
+    url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    let safe_name = std::path::Path::new(&asset_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Некорректное имя файла обновления".to_string())?;
+
+    let dest_path = std::env::temp_dir().join(safe_name);
+    let tmp_path = dest_path.with_extension("download");
+
+    let client = http::get_stream_client();
+    let resp = client
+        .get(&url)
+        .header("User-Agent", "YM-Desktop-Updater")
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка загрузки обновления: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Сервер вернул статус {}", resp.status()));
+    }
+
+    let total_bytes = resp.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(&tmp_path)
+        .map_err(|e| format!("Не удалось создать временный файл: {}", e))?;
+
+    let mut downloaded: u64 = 0;
+    let mut stream = resp.bytes_stream();
+    let mut last_percent: u64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Ошибка потока загрузки: {}", e))?;
+        file.write_all(&chunk)
+            .map_err(|e| format!("Ошибка записи на диск: {}", e))?;
+        downloaded += chunk.len() as u64;
+
+        let percent = if total_bytes > 0 {
+            (downloaded * 100 / total_bytes).min(100)
+        } else {
+            0
+        };
+
+        if percent != last_percent || downloaded == total_bytes {
+            last_percent = percent;
+            let _ = app.emit(
+                "update-download-progress",
+                serde_json::json!({
+                    "downloaded": downloaded,
+                    "total": total_bytes,
+                    "percent": percent,
+                }),
+            );
+        }
+    }
+
+    drop(file);
+    std::fs::rename(&tmp_path, &dest_path)
+        .map_err(|e| format!("Ошибка сохранения установщика: {}", e))?;
+
+    Ok(dest_path.to_string_lossy().to_string())
+}
+
 // ==================== WINDOW MANAGEMENT ====================
 
-/// Hide main window, show mini player window positioned at bottom-right
 #[tauri::command]
 pub fn cmd_show_mini_player(app: AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
     {
         if let Some(mini_win) = app.get_webview_window("mini") {
             let width = 420.0;
-            let height = 165.0;
+            let height = 168.0;
             let _ = mini_win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
             let _ = mini_win.set_always_on_top(true);
 
@@ -385,7 +633,6 @@ pub fn cmd_show_mini_player(app: AppHandle) -> Result<(), String> {
                             ) -> i32;
                         }
 
-                        // SWP_NOZORDER (0x0004) | SWP_NOACTIVATE (0x0010)
                         unsafe {
                             SetWindowPos(
                                 hwnd.0 as *mut std::ffi::c_void,
@@ -431,7 +678,6 @@ pub fn cmd_show_mini_player(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Hide mini player window, show main window
 #[tauri::command]
 pub fn cmd_hide_mini_player(app: AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
@@ -452,7 +698,6 @@ pub fn cmd_hide_mini_player(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Relay an action from mini window → emit event to main window
 #[tauri::command]
 pub fn cmd_mini_action(app: AppHandle, action: String, payload: Option<String>) -> Result<(), String> {
     let event_payload = serde_json::json!({ "action": action, "payload": payload });
@@ -466,7 +711,6 @@ pub fn cmd_mini_action(app: AppHandle, action: String, payload: Option<String>) 
     Ok(())
 }
 
-/// Emit current player state to mini window
 #[tauri::command]
 pub fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), String> {
     let val: serde_json::Value = serde_json::from_str(&state_json)
@@ -481,7 +725,6 @@ pub fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), S
     Ok(())
 }
 
-/// Emit lightweight playback time update to mini window
 #[tauri::command]
 pub fn cmd_emit_player_time(app: AppHandle, current_time: f64, active_line_index: i32) -> Result<(), String> {
     let payload = serde_json::json!({
@@ -498,7 +741,6 @@ pub fn cmd_emit_player_time(app: AppHandle, current_time: f64, active_line_index
     Ok(())
 }
 
-/// Resize mini window to given logical dimensions
 #[tauri::command]
 pub fn cmd_resize_mini(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
     #[cfg(desktop)]
@@ -552,7 +794,6 @@ pub fn cmd_resize_mini_anchored(app: AppHandle, width: f64, height: f64) -> Resu
                             ) -> i32;
                         }
 
-                        // SWP_NOZORDER (0x0004) | SWP_NOACTIVATE (0x0010) | SWP_NOOWNERZORDER (0x0200)
                         unsafe {
                             SetWindowPos(
                                 hwnd.0 as *mut std::ffi::c_void,
@@ -586,7 +827,6 @@ pub fn cmd_resize_mini_anchored(app: AppHandle, width: f64, height: f64) -> Resu
     Ok(())
 }
 
-/// Emergency recovery: show main window regardless of state
 #[tauri::command]
 pub fn cmd_restore_main(app: AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
@@ -607,7 +847,6 @@ pub fn cmd_restore_main(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Update system tray icon tooltip (e.g. current playing track)
 #[tauri::command]
 pub fn cmd_update_tray_tooltip(app: AppHandle, tooltip: String) -> Result<(), String> {
     #[cfg(desktop)]
@@ -624,3 +863,17 @@ pub fn cmd_update_tray_tooltip(app: AppHandle, tooltip: String) -> Result<(), St
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::is_newer_semver;
+
+    #[test]
+    fn test_semver_comparison() {
+        assert!(is_newer_semver("0.2.0", "0.2.1"));
+        assert!(is_newer_semver("0.2.0", "v0.3.0"));
+        assert!(is_newer_semver("0.2.0", "1.0.0"));
+        assert!(!is_newer_semver("0.2.0", "0.2.0"));
+        assert!(!is_newer_semver("0.2.1", "0.2.0"));
+        assert!(!is_newer_semver("0.2.0", "0.2.0-beta.1"));
+    }
+}

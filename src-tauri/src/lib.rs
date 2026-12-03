@@ -1,3 +1,4 @@
+mod audio_device;
 mod auth;
 mod commands;
 mod db;
@@ -17,10 +18,16 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .setup(|app| {
-            // Resolve app data directory
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -28,17 +35,14 @@ pub fn run() {
                 .to_string_lossy()
                 .to_string();
 
-            // Initialize SQLite DB
             if let Err(e) = db::init_db(&data_dir) {
                 eprintln!("Failed to initialize database: {}", e);
             }
 
-            // Initialize local streaming proxy server with disk cache
             if let Err(e) = proxy::init_proxy(&data_dir) {
                 eprintln!("Failed to initialize streaming proxy: {}", e);
             }
 
-            // Desktop only: System Tray & Floating Mini Window
             #[cfg(desktop)]
             {
                 let play_i = MenuItem::with_id(app, "play_pause", "Воспроизведение / Пауза", true, None::<&str>)?;
@@ -103,7 +107,6 @@ pub fn run() {
                         .build(app)?;
                 }
 
-                // Prevent mini window from destroying when closed, restore main instead
                 if let Some(mini) = app.get_webview_window("mini") {
                     let app_handle = app.handle().clone();
                     mini.on_window_event(move |event| {
@@ -123,8 +126,10 @@ pub fn run() {
             cmd_check_auth,
             cmd_logout,
             cmd_extract_token_from_cookies,
-            // Stream & Cache
+            // Stream, Audio Device & Cache
             cmd_get_stream_url,
+            cmd_get_stream_info,
+            cmd_get_audio_output_device,
             cmd_get_cache_stats,
             cmd_clear_cache,
             // Lyrics
@@ -135,13 +140,18 @@ pub fn run() {
             cmd_start_entity_wave,
             cmd_get_station_tracks,
             cmd_send_rotor_feedback,
-            // Library & Landing
+            // Library, Artists, Albums & Landing
             cmd_get_landing,
             cmd_get_liked_tracks,
             cmd_like_track,
             cmd_unlike_track,
+            cmd_get_liked_album_ids,
+            cmd_like_album,
+            cmd_unlike_album,
             cmd_get_user_playlists,
             cmd_get_playlist_tracks,
+            cmd_get_artist,
+            cmd_get_album,
             // Search
             cmd_search,
             cmd_get_suggestions,
@@ -150,6 +160,9 @@ pub fn run() {
             cmd_get_audio_quality,
             cmd_save_equalizer,
             cmd_load_equalizer,
+            // App Updates
+            cmd_check_github_release,
+            cmd_download_release_asset,
             // Window Management
             cmd_show_mini_player,
             cmd_hide_mini_player,
@@ -161,7 +174,6 @@ pub fn run() {
             cmd_restore_main,
             cmd_update_tray_tooltip,
         ])
-
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
