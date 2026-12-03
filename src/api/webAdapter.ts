@@ -15,6 +15,7 @@ import type {
   LyricLine,
   ArtistDetails,
   AlbumDetails,
+  LikedTrackRef,
   StreamInfo,
   AppUpdateInfo,
 } from '../types';
@@ -416,7 +417,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v5') {
+        if (k !== 'ym-pwa-v6') {
           await caches.delete(k);
         }
       }
@@ -572,7 +573,7 @@ export async function sendRotorFeedback(
   }).catch(() => {});
 }
 
-export async function getLikedTracks(): Promise<TrackItem[]> {
+export async function getLikedTrackIds(): Promise<LikedTrackRef[]> {
   const uid = await ensureUid();
   if (!uid) {
     throw new Error('Не удалось определить UID аккаунта');
@@ -580,26 +581,26 @@ export async function getLikedTracks(): Promise<TrackItem[]> {
 
   const data = await ymFetch(`/users/${uid}/likes/tracks`);
   const tracksArr = data.result?.library?.tracks || data.result?.tracks || [];
-  const trackIds: string[] = tracksArr
-    .slice(0, 200)
-    .map((t: any) => String(t?.id ?? ''))
-    .filter(Boolean);
-
-  if (trackIds.length === 0) {
-    // Fallback to system "Мне нравится" playlist (kind=3) if likes list returned empty
-    try {
-      const plTracks = await getPlaylistTracks(3, uid);
-      if (plTracks.length > 0) return plTracks;
-    } catch {}
-    return [];
+  const refs: LikedTrackRef[] = [];
+  for (const t of tracksArr) {
+    const id = String(t?.id ?? '');
+    if (!id) continue;
+    refs.push({
+      id,
+      album_id: t?.albumId != null ? String(t.albumId) : undefined,
+      timestamp: typeof t?.timestamp === 'string' ? t.timestamp : undefined,
+    });
   }
+  return refs;
+}
 
+export async function getTracksByIds(ids: string[]): Promise<TrackItem[]> {
+  if (!ids || ids.length === 0) return [];
   const resultTracks: TrackItem[] = [];
   let lastChunkErr: unknown = null;
 
-  // Fetch details in chunks of 50 (POST first, fallback to GET)
-  for (let i = 0; i < trackIds.length; i += 50) {
-    const chunk = trackIds.slice(i, i + 50);
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
     const joined = chunk.join(',');
     let detailData: any = null;
 
@@ -627,20 +628,45 @@ export async function getLikedTracks(): Promise<TrackItem[]> {
     }
   }
 
-  // Fallback to system "Мне нравится" playlist (kind=3) if /tracks failed for all chunks
-  if (resultTracks.length === 0) {
-    try {
-      const plTracks = await getPlaylistTracks(3, uid);
-      if (plTracks.length > 0) return plTracks;
-    } catch (plErr) {
-      lastChunkErr = plErr;
-    }
-    if (lastChunkErr) {
-      throw lastChunkErr;
-    }
+  if (resultTracks.length === 0 && lastChunkErr) {
+    throw lastChunkErr;
   }
 
   return resultTracks;
+}
+
+export async function getLikedTracks(): Promise<TrackItem[]> {
+  const uid = await ensureUid();
+  if (!uid) {
+    throw new Error('Не удалось определить UID аккаунта');
+  }
+
+  const refs = await getLikedTrackIds();
+  if (refs.length === 0) {
+    try {
+      const plTracks = await getPlaylistTracks(3, uid);
+      if (plTracks.length > 0) return plTracks;
+    } catch {}
+    return [];
+  }
+
+  const trackIds = refs.slice(0, 100).map((r) => r.id);
+  try {
+    const resultTracks = await getTracksByIds(trackIds);
+    if (resultTracks.length > 0) return resultTracks;
+  } catch (err) {
+    try {
+      const plTracks = await getPlaylistTracks(3, uid);
+      if (plTracks.length > 0) return plTracks;
+    } catch {}
+    throw err;
+  }
+
+  try {
+    const plTracks = await getPlaylistTracks(3, uid);
+    if (plTracks.length > 0) return plTracks;
+  } catch {}
+  return [];
 }
 
 export async function likeTrack(trackId: string): Promise<void> {
@@ -670,7 +696,7 @@ export async function unlikeTrack(trackId: string): Promise<void> {
 }
 
 export async function getLanding(): Promise<LandingData> {
-  const uid = getStoredUid() || '0';
+  const uid = (await ensureUid()) || '0';
   const personal_playlists: PersonalPlaylist[] = [];
   const chart_tracks: ChartTrack[] = [];
   const new_releases: Album[] = [];
@@ -714,6 +740,31 @@ export async function getLanding(): Promise<LandingData> {
         track_count,
         header,
       });
+    }
+  } catch {}
+
+  // 1b. Supplement with /landing3?blocks=personalplaylists (Year Recap / seasonal mixes)
+  try {
+    const landingPpl = await ymFetch('/landing3?blocks=personalplaylists');
+    const blocks = landingPpl.result?.blocks || [];
+    for (const block of blocks) {
+      for (const entity of block?.entities || []) {
+        const d = entity?.data || entity;
+        const p = d?.data || d;
+        const kind = p?.kind;
+        if (!kind || personal_playlists.some((existing) => existing.kind === kind)) {
+          continue;
+        }
+        personal_playlists.push({
+          kind,
+          owner_login: p.owner?.login || p.owner?.name || (p.owner?.uid != null ? String(p.owner.uid) : uid),
+          title: p.title || 'Персональный микс',
+          description: p.description || undefined,
+          cover_uri: p.cover?.uri || p.ogImage || undefined,
+          track_count: p.trackCount || 0,
+          header: d.header || undefined,
+        });
+      }
     }
   } catch {}
 
@@ -964,12 +1015,23 @@ export async function getArtistDetails(artistId: string): Promise<ArtistDetails>
   const also_albums: Album[] = (r.alsoAlbums || []).filter((a: any) => a?.id).map(parseAlbumDto);
   const similar_artists: Artist[] = (r.similarArtists || []).filter((a: any) => a?.id).map(parseArtistDto);
 
-  const likes_count = r.stats?.lastMonthListeners ?? r.artist?.counts?.tracks ?? undefined;
-  const ratings = r.ratings
+  const monthly_listeners =
+    r.stats?.lastMonthListeners != null ? Number(r.stats.lastMonthListeners) : undefined;
+  const monthly_listeners_delta =
+    r.stats?.lastMonthListenersDelta != null ? Number(r.stats.lastMonthListenersDelta) : undefined;
+  const likes_count =
+    r.artist?.likesCount != null ? Number(r.artist.likesCount) : undefined;
+  const tracks_count =
+    r.artist?.counts?.tracks != null ? Number(r.artist.counts.tracks) : undefined;
+  const albums_count =
+    r.artist?.counts?.directAlbums != null ? Number(r.artist.counts.directAlbums) : undefined;
+
+  const rawRatings = r.artist?.ratings || r.ratings;
+  const ratings = rawRatings?.month != null
     ? {
-        month: Number(r.ratings.month) || 0,
-        week: r.ratings.week != null ? Number(r.ratings.week) : undefined,
-        day: r.ratings.day != null ? Number(r.ratings.day) : undefined,
+        month: Number(rawRatings.month) || 0,
+        week: rawRatings.week != null ? Number(rawRatings.week) : undefined,
+        day: rawRatings.day != null ? Number(rawRatings.day) : undefined,
       }
     : undefined;
 
@@ -979,7 +1041,11 @@ export async function getArtistDetails(artistId: string): Promise<ArtistDetails>
     albums,
     also_albums,
     similar_artists,
-    likes_count: r.artist?.likesCount ?? likes_count,
+    likes_count,
+    monthly_listeners,
+    monthly_listeners_delta,
+    tracks_count,
+    albums_count,
     ratings,
     description: r.artist?.description?.text || r.description,
   };

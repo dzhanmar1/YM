@@ -6,7 +6,7 @@ use crate::library;
 use crate::lyrics::{self, SyncedLyrics};
 use crate::models::{
     AlbumDetailsDto, AppUpdateInfoDto, ArtistDetailsDto, AuthStatus, CacheStatsDto, LandingDataDto,
-    PlaylistDto, RotorStationDto, SearchResultsDto, StreamInfoDto, TrackItemDto,
+    LikedTrackRefDto, PlaylistDto, RotorStationDto, SearchResultsDto, StreamInfoDto, TrackItemDto,
 };
 use crate::proxy;
 use crate::rotor;
@@ -285,6 +285,20 @@ pub async fn cmd_send_rotor_feedback(
 }
 
 // ==================== LIBRARY, ARTISTS, ALBUMS & SEARCH ====================
+
+#[tauri::command]
+pub async fn cmd_get_liked_track_ids() -> Result<Vec<LikedTrackRefDto>, String> {
+    library::get_liked_track_ids()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_tracks_by_ids(ids: Vec<String>) -> Result<Vec<TrackItemDto>, String> {
+    library::get_tracks_by_ids(&ids)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn cmd_get_liked_tracks() -> Result<Vec<TrackItemDto>, String> {

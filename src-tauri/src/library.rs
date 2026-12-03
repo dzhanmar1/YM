@@ -4,7 +4,8 @@ use crate::auth::{get_client, get_token};
 use crate::http::get_http_client;
 use crate::models::{
     AlbumDetailsDto, AlbumDto, ArtistDetailsDto, ArtistDto, ArtistRatingsDto, ChartTrackDto,
-    LandingDataDto, PersonalPlaylistDto, PlaylistDto, SearchResultsDto, TrackItemDto,
+    LandingDataDto, LikedTrackRefDto, PersonalPlaylistDto, PlaylistDto, SearchResultsDto,
+    TrackItemDto,
 };
 use crate::rotor::parse_track_dto;
 
@@ -84,7 +85,7 @@ pub fn parse_album_dto(val: &serde_json::Value) -> Option<AlbumDto> {
     })
 }
 
-pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
+pub async fn get_liked_track_ids() -> Result<Vec<LikedTrackRefDto>> {
     let uid = get_current_uid().await?;
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
     let client = get_http_client();
@@ -98,24 +99,44 @@ pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
         .await?;
 
     let json: serde_json::Value = resp.json().await?;
-    let library = json.get("result").and_then(|r| r.get("library"));
-    let tracks_arr = library
+    let tracks_arr = json
+        .get("result")
+        .and_then(|r| r.get("library"))
         .and_then(|l| l.get("tracks"))
+        .or_else(|| json.get("result").and_then(|r| r.get("tracks")))
         .and_then(|t| t.as_array())
         .cloned()
         .unwrap_or_default();
 
-    let track_ids: Vec<String> = tracks_arr
+    let refs: Vec<LikedTrackRefDto> = tracks_arr
         .iter()
-        .take(200)
         .filter_map(|item| {
-            item["id"]
+            let id = item["id"]
                 .as_str()
                 .map(|s| s.to_string())
-                .or_else(|| item["id"].as_u64().map(|n| n.to_string()))
+                .or_else(|| item["id"].as_u64().map(|n| n.to_string()))?;
+            if id.is_empty() {
+                return None;
+            }
+            let album_id = item["albumId"]
+                .as_str()
+                .map(|s| s.to_string())
+                .or_else(|| item["albumId"].as_u64().map(|n| n.to_string()));
+            let timestamp = item["timestamp"].as_str().map(|s| s.to_string());
+            Some(LikedTrackRefDto {
+                id,
+                album_id,
+                timestamp,
+            })
         })
         .collect();
 
+    Ok(refs)
+}
+
+pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
+    let refs = get_liked_track_ids().await?;
+    let track_ids: Vec<String> = refs.into_iter().take(100).map(|r| r.id).collect();
     if track_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -129,16 +150,28 @@ pub async fn get_tracks_by_ids(ids: &[String]) -> Result<Vec<TrackItemDto>> {
 
     let mut result_tracks = Vec::new();
 
-    for chunk in ids.chunks(100) {
+    for chunk in ids.chunks(50) {
         let joined_ids = chunk.join(",");
-        let url = format!("https://api.music.yandex.net/tracks?track-ids={}", joined_ids);
-
-        let resp = client
-            .get(&url)
+        let post_resp = client
+            .post("https://api.music.yandex.net/tracks")
             .header("Authorization", format!("OAuth {}", token))
             .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+            .form(&[("track-ids", &joined_ids)])
             .send()
-            .await?;
+            .await;
+
+        let resp = match post_resp {
+            Ok(r) if r.status().is_success() => r,
+            _ => {
+                let url = format!("https://api.music.yandex.net/tracks?track-ids={}", joined_ids);
+                client
+                    .get(&url)
+                    .header("Authorization", format!("OAuth {}", token))
+                    .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+                    .send()
+                    .await?
+            }
+        };
 
         let json: serde_json::Value = resp.json().await?;
         if let Some(arr) = json.get("result").and_then(|r| r.as_array()) {
@@ -433,7 +466,18 @@ pub async fn get_artist_details(artist_id: &str) -> Result<ArtistDetailsDto> {
         .map(|arr| arr.iter().filter_map(parse_artist_dto).collect())
         .unwrap_or_default();
 
+    let stats_val = result.get("stats");
+    let monthly_listeners = stats_val.and_then(|s| s["lastMonthListeners"].as_u64());
+    let monthly_listeners_delta = stats_val.and_then(|s| s["lastMonthListenersDelta"].as_i64());
     let likes_count = artist_val["likesCount"].as_u64().map(|n| n as u32);
+    let tracks_count = artist_val
+        .get("counts")
+        .and_then(|c| c["tracks"].as_u64())
+        .map(|n| n as u32);
+    let albums_count = artist_val
+        .get("counts")
+        .and_then(|c| c["directAlbums"].as_u64())
+        .map(|n| n as u32);
     let ratings = artist_val.get("ratings").and_then(|r| {
         r["month"].as_u64().map(|m| ArtistRatingsDto {
             month: m as u32,
@@ -453,6 +497,10 @@ pub async fn get_artist_details(artist_id: &str) -> Result<ArtistDetailsDto> {
         also_albums,
         similar_artists,
         likes_count,
+        monthly_listeners,
+        monthly_listeners_delta,
+        tracks_count,
+        albums_count,
         ratings,
         description,
     })
@@ -602,6 +650,59 @@ pub async fn get_landing() -> Result<LandingDataDto> {
                             track_count,
                             header,
                         });
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b. Supplement with /landing3?blocks=personalplaylists (includes seasonal / Year Recap playlists)
+    let landing_ppl_url = "https://api.music.yandex.net/landing3?blocks=personalplaylists";
+    if let Ok(resp) = client
+        .get(landing_ppl_url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(blocks) = json.get("result").and_then(|r| r.get("blocks")).and_then(|b| b.as_array()) {
+                    for block in blocks {
+                        if let Some(entities) = block.get("entities").and_then(|e| e.as_array()) {
+                            for entity in entities {
+                                let d = entity.get("data").unwrap_or(entity);
+                                let p = d.get("data").unwrap_or(d);
+                                let kind = p["kind"].as_u64().unwrap_or(0);
+                                if kind == 0 || personal_playlists.iter().any(|existing| existing.kind == kind) {
+                                    continue;
+                                }
+                                let title = p["title"].as_str().unwrap_or("Персональный микс").to_string();
+                                let description = p["description"].as_str().map(|s| s.to_string());
+                                let track_count = p["trackCount"].as_u64().unwrap_or(0) as u32;
+                                let cover_uri = p["cover"]["uri"]
+                                    .as_str()
+                                    .or_else(|| p["ogImage"].as_str())
+                                    .map(|s| s.to_string());
+                                let owner_login = p["owner"]["login"]
+                                    .as_str()
+                                    .or_else(|| p["owner"]["name"].as_str())
+                                    .map(|s| s.to_string())
+                                    .or_else(|| p["owner"]["uid"].as_u64().map(|n| n.to_string()))
+                                    .unwrap_or_else(|| uid.to_string());
+                                let header = d["header"].as_str().map(|s| s.to_string());
+
+                                personal_playlists.push(PersonalPlaylistDto {
+                                    kind,
+                                    owner_login,
+                                    title,
+                                    description,
+                                    cover_uri,
+                                    track_count,
+                                    header,
+                                });
+                            }
+                        }
                     }
                 }
             }

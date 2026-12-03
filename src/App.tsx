@@ -10,6 +10,8 @@ import { ImmersiveNowPlaying } from './components/ImmersiveNowPlaying';
 import { EqualizerModal } from './components/EqualizerModal';
 import { WaveSettingsModal } from './components/WaveSettingsModal';
 import { SettingsModal } from './components/SettingsModal';
+import { WhatsNewModal } from './components/WhatsNewModal';
+import { YearRecapModal } from './components/YearRecapModal';
 import { BottomNav } from './components/mobile/BottomNav';
 import { MobileMiniPlayer } from './components/mobile/MobileMiniPlayer';
 import { LandingPage } from './pages/LandingPage';
@@ -65,7 +67,7 @@ export function App() {
   const updateStatus = useUpdaterStore((s) => s.status);
   const updateInfo = useUpdaterStore((s) => s.updateInfo);
   const bannerDismissed = useUpdaterStore((s) => s.bannerDismissed);
-  const installUpdate = useUpdaterStore((s) => s.installUpdate);
+  const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
   const dismissBanner = useUpdaterStore((s) => s.dismissBanner);
 
   const currentTab: 'landing' | 'collection' | 'search' =
@@ -111,17 +113,47 @@ export function App() {
     };
   }, [checkAuth, setEqOpen]);
 
-  // Preload liked albums & quiet desktop update check after authentication
+  // Preload liked albums, background update check (Desktop & PWA) & "What's New" modal after version bump
   useEffect(() => {
     if (!status?.authenticated) return;
     usePlayerStore.getState().loadLikedAlbums().catch(() => {});
 
-    if (isTauri()) {
-      const timer = setTimeout(() => {
-        useUpdaterStore.getState().checkForUpdates(true).catch(() => {});
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.2';
+    try {
+      const lastSeen = localStorage.getItem('ym_last_seen_version');
+      if (lastSeen && lastSeen !== currentVersion) {
+        useUpdaterStore.getState().openWhatsNew('changelog');
+      } else if (!lastSeen) {
+        // First run on updated build with changelog tracking: show What's New once and mark seen on close
+        useUpdaterStore.getState().openWhatsNew('changelog');
+      }
+    } catch {}
+
+    const runSilentCheck = () => {
+      useUpdaterStore.getState().checkForUpdates(true).catch(() => {});
+    };
+
+    const initialTimer = setTimeout(runSilentCheck, 2500);
+    const periodicTimer = setInterval(runSilentCheck, 20 * 60 * 1000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runSilentCheck();
+      }
+    };
+    const onSwUpdateReady = () => {
+      runSilentCheck();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('ym-pwa-update-ready', onSwUpdateReady);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(periodicTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('ym-pwa-update-ready', onSwUpdateReady);
+    };
   }, [status?.authenticated]);
 
   // Browser / OS PopState & Mouse Side-Buttons (Back/Forward)
@@ -310,10 +342,10 @@ export function App() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={installUpdate}
+              onClick={() => openWhatsNew('update')}
               className="px-3 py-1 rounded-md bg-accent hover:bg-accent-hover text-white font-semibold transition-colors cursor-pointer"
             >
-              Обновить
+              Подробнее и обновить
             </button>
             <button
               type="button"
@@ -425,6 +457,8 @@ export function App() {
       <SettingsModal />
       <EqualizerModal />
       <WaveSettingsModal />
+      <WhatsNewModal />
+      <YearRecapModal />
     </div>
   );
 }

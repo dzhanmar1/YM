@@ -17,6 +17,13 @@ const DIST_DIR = path.join(__dirname, 'dist');
 const SECRET = 'XGRlBW9FXlekgbPrRHuSiA';
 const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
+const BUILD_STARTED_AT = new Date().toISOString();
+
+let APP_VERSION = '0.2.2';
+try {
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+  if (pkgJson?.version) APP_VERSION = String(pkgJson.version);
+} catch {}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -312,6 +319,21 @@ const server = http.createServer(async (req, res) => {
 
   const reqUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = reqUrl.pathname;
+
+  // 1b. App Version Endpoint (/api/version) for PWA Auto-Update checks
+  if (pathname === '/api/version') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+    });
+    res.end(
+      JSON.stringify({
+        version: APP_VERSION,
+        startedAt: BUILD_STARTED_AT,
+      })
+    );
+    return;
+  }
 
   // 2. Health & Diagnostics Endpoint (/api/health)
   if (pathname === '/api/health') {

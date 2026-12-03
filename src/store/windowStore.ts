@@ -16,6 +16,7 @@ interface WindowState {
   nowPlayingOpen: boolean;
   sideDrawer: 'lyrics' | 'queue' | 'history' | null;
   settingsOpen: boolean;
+  yearRecapOpen: boolean;
   closeToTray: boolean;
   redWatchEnabled: boolean;
 
@@ -30,6 +31,7 @@ interface WindowState {
   setNowPlayingOpen: (open: boolean) => void;
   setSideDrawer: (drawer: 'lyrics' | 'queue' | 'history' | null) => void;
   setSettingsOpen: (open: boolean) => void;
+  setYearRecapOpen: (open: boolean) => void;
   setCloseToTray: (closeToTray: boolean) => void;
   setRedWatchEnabled: (enabled: boolean) => void;
   initWindow: () => Promise<void>;
@@ -47,8 +49,10 @@ export const useWindowStore = create<WindowState>((set, get) => ({
   nowPlayingOpen: false,
   sideDrawer: null,
   settingsOpen: false,
+  yearRecapOpen: false,
   setSideDrawer: (sideDrawer) => set({ sideDrawer }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setYearRecapOpen: (yearRecapOpen) => set({ yearRecapOpen }),
   setNowPlayingOpen: (nowPlayingOpen) => set({ nowPlayingOpen, studioPlayerOpen: nowPlayingOpen }),
   closeToTray: typeof window !== 'undefined' ? localStorage.getItem('ym_close_to_tray') !== 'false' : true,
   setCloseToTray: (closeToTray: boolean) => {

@@ -13,6 +13,7 @@ import {
   Settings,
   ChevronLeft,
   ChevronRight,
+  Download,
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useEqualizerStore } from '../store/equalizerStore';
@@ -50,6 +51,8 @@ export function TitleBar({
   const canGoForward = navForwardLen > 0;
 
   const updateAvailable = useUpdaterStore((s) => s.status === 'available');
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -352,6 +355,31 @@ export function TitleBar({
       <div style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
         {/* Quick Tools */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginRight: 8 }}>
+          {updateAvailable && updateInfo && (
+            <button
+              type="button"
+              onClick={() => openWhatsNew('update')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                background: 'rgba(255, 59, 92, 0.18)',
+                color: '#FF7088',
+                border: '1px solid rgba(255, 59, 92, 0.55)',
+                borderRadius: 7,
+                padding: '4px 9px',
+                cursor: 'pointer',
+                fontSize: 11,
+                fontWeight: 700,
+                transition: 'all 0.15s ease',
+              }}
+              title={`Доступна версия v${updateInfo.latest_version}`}
+            >
+              <Download size={12} />
+              <span>v{updateInfo.latest_version}</span>
+            </button>
+          )}
+
           {/* Wave Settings Quick Button */}
           <button
             onClick={() => setWaveSettingsOpen(true)}

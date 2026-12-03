@@ -52,6 +52,13 @@ pub struct ArtistRatingsDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LikedTrackRefDto {
+    pub id: String,
+    pub album_id: Option<String>,
+    pub timestamp: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtistDetailsDto {
     pub artist: ArtistDto,
     pub popular_tracks: Vec<TrackItemDto>,
@@ -59,6 +66,14 @@ pub struct ArtistDetailsDto {
     pub also_albums: Vec<AlbumDto>,
     pub similar_artists: Vec<ArtistDto>,
     pub likes_count: Option<u32>,
+    #[serde(default)]
+    pub monthly_listeners: Option<u64>,
+    #[serde(default)]
+    pub monthly_listeners_delta: Option<i64>,
+    #[serde(default)]
+    pub tracks_count: Option<u32>,
+    #[serde(default)]
+    pub albums_count: Option<u32>,
     pub ratings: Option<ArtistRatingsDto>,
     pub description: Option<String>,
 }

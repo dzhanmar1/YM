@@ -98,16 +98,26 @@ export function ArtistPage({ artistId, name }: ArtistPageProps) {
             </h1>
 
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-4 mt-2.5 text-xs text-dark-on-surface-variant">
-              {details?.ratings?.month ? (
+              {details?.monthly_listeners ? (
                 <span className="inline-flex items-center gap-1.5 font-mono">
                   <Users size={13} className="text-accent" />
-                  {formatStatCount(details.ratings.month)} слушателей в месяц
+                  <span>{formatStatCount(details.monthly_listeners)} слушателей в месяц</span>
+                  {details.monthly_listeners_delta && details.monthly_listeners_delta > 0 ? (
+                    <span className="text-emerald-400 font-semibold">
+                      (+{formatStatCount(details.monthly_listeners_delta)})
+                    </span>
+                  ) : null}
                 </span>
               ) : null}
               {details?.likes_count ? (
                 <span className="inline-flex items-center gap-1.5 font-mono">
                   <Heart size={13} className="text-accent" />
                   {formatStatCount(details.likes_count)} лайков
+                </span>
+              ) : null}
+              {details?.ratings?.month ? (
+                <span className="inline-flex items-center gap-1 font-mono text-muted">
+                  #{details.ratings.month} в рейтинге
                 </span>
               ) : null}
               {details?.artist.genres && details.artist.genres.length > 0 && (

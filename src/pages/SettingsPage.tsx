@@ -53,8 +53,9 @@ export function SettingsPage() {
   const downloadedInstallerPath = useUpdaterStore((s) => s.downloadedInstallerPath);
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const installUpdate = useUpdaterStore((s) => s.installUpdate);
+  const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
 
-  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0';
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.2';
 
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -455,7 +456,16 @@ export function SettingsPage() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => openWhatsNew('changelog')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface-variant hover:text-dark-on-surface hover:border-dark-outline bg-dark-surface-container text-label-sm transition-all cursor-pointer"
+            >
+              <History size={14} />
+              <span>Что нового</span>
+            </button>
+
             <button
               type="button"
               onClick={() => checkForUpdates(false)}
@@ -477,7 +487,7 @@ export function SettingsPage() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-label-sm font-semibold shadow-sm transition-all cursor-pointer"
               >
                 <Download size={14} />
-                <span>{updateInfo.source === 'tauri' ? 'Установить' : 'Скачать'}</span>
+                <span>{updateInfo.source === 'tauri' || updateInfo.source === 'pwa' ? 'Обновить' : 'Скачать'}</span>
               </button>
             )}
 

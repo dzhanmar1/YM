@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Play,
   Heart,
@@ -26,6 +26,8 @@ interface CollectionPageProps {
   isActive?: boolean;
 }
 
+const LIKED_BATCH_SIZE = 100;
+
 export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: CollectionPageProps) {
   const isMobile = useIsMobile();
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
@@ -37,10 +39,16 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
 
-  // Liked tracks state
+  // Liked tracks state with unlimited pagination
+  const [allLikedIds, setAllLikedIds] = useState<string[]>([]);
+  const [loadedOffset, setLoadedOffset] = useState(0);
   const [likedTracks, setLikedTracks] = useState<TrackItem[]>([]);
   const [loadingLiked, setLoadingLiked] = useState(true);
+  const [loadingMoreLiked, setLoadingMoreLiked] = useState(false);
   const [likedError, setLikedError] = useState<string | null>(null);
+
+  const mobileSentinelRef = useRef<HTMLDivElement | null>(null);
+  const desktopSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Playlists state
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -56,19 +64,39 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
     setLoadingPlaylists(true);
     setLikedError(null);
     try {
-      const [likedResult, playlistsResult] = await Promise.allSettled([
-        api.getLikedTracks(),
+      const [refsResult, playlistsResult] = await Promise.allSettled([
+        api.getLikedTrackIds(),
         api.getUserPlaylists(),
       ]);
 
-      if (likedResult.status === 'fulfilled') {
-        const likedList = likedResult.value;
-        setLikedTracks(likedList);
-        if (likedList.length > 0 || usePlayerStore.getState().likedIds.size === 0) {
-          setLikedIds(likedList.map((t) => t.id));
+      if (refsResult.status === 'fulfilled') {
+        const refs = refsResult.value;
+        const ids = refs.map((r) => r.id).filter(Boolean);
+        setAllLikedIds(ids);
+
+        if (ids.length > 0) {
+          setLikedIds(ids);
+          const firstBatchIds = ids.slice(0, LIKED_BATCH_SIZE);
+          try {
+            const firstTracks = await api.getTracksByIds(firstBatchIds);
+            setLikedTracks(firstTracks);
+            setLoadedOffset(firstBatchIds.length);
+          } catch (batchErr) {
+            const fallbackTracks = await api.getLikedTracks();
+            setLikedTracks(fallbackTracks);
+            setLoadedOffset(fallbackTracks.length);
+            if (fallbackTracks.length === 0) throw batchErr;
+          }
+        } else {
+          const fallbackTracks = await api.getLikedTracks();
+          setLikedTracks(fallbackTracks);
+          setLoadedOffset(fallbackTracks.length);
+          if (fallbackTracks.length > 0 || usePlayerStore.getState().likedIds.size === 0) {
+            setLikedIds(fallbackTracks.map((t) => t.id));
+          }
         }
       } else {
-        console.error('Failed to load liked tracks:', likedResult.reason);
+        console.error('Failed to load liked tracks:', refsResult.reason);
         setLikedError('Не удалось загрузить любимые треки');
       }
 
@@ -86,6 +114,28 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
     }
   }, [setLikedIds]);
 
+  const loadMoreLiked = useCallback(async () => {
+    if (loadingMoreLiked || loadingLiked) return;
+    if (loadedOffset >= allLikedIds.length) return;
+    const nextBatch = allLikedIds.slice(loadedOffset, loadedOffset + LIKED_BATCH_SIZE);
+    if (nextBatch.length === 0) return;
+
+    setLoadingMoreLiked(true);
+    try {
+      const moreTracks = await api.getTracksByIds(nextBatch);
+      setLikedTracks((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const unique = moreTracks.filter((t) => !seen.has(t.id));
+        return [...prev, ...unique];
+      });
+      setLoadedOffset((prev) => prev + nextBatch.length);
+    } catch (e) {
+      console.error('Failed to load more liked tracks:', e);
+    } finally {
+      setLoadingMoreLiked(false);
+    }
+  }, [allLikedIds, loadedOffset, loadingLiked, loadingMoreLiked]);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
@@ -95,6 +145,27 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
       loadAll();
     }
   }, [isActive, likedTracks.length, likedError, loadingLiked, loadAll]);
+
+  const hasMoreLiked = loadedOffset < allLikedIds.length;
+  const totalLikedCounter = allLikedIds.length > 0 ? allLikedIds.length : likedTracks.length;
+
+  // Auto-load next 100 liked tracks when scrolling near bottom
+  useEffect(() => {
+    if (!hasMoreLiked || loadingLiked || loadingMoreLiked) return;
+    const target = isMobile ? mobileSentinelRef.current : desktopSentinelRef.current;
+    if (!target) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMoreLiked();
+        }
+      },
+      { rootMargin: '260px' }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMoreLiked, loadingLiked, loadingMoreLiked, isMobile, subTab, loadMoreLiked]);
 
   const visibleLiked = likedTracks
     .filter((t) => likedIds.size === 0 || likedIds.has(t.id))
@@ -257,7 +328,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                   Любимые
                 </h2>
                 <span className="font-mono text-label-md text-muted tabular-nums">
-                  {visibleLiked.length}
+                  {filterQuery ? visibleLiked.length : totalLikedCounter}
                 </span>
               </div>
 
@@ -304,6 +375,23 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                     playbackSource="Любимые"
                   />
                 ))}
+                {hasMoreLiked && (
+                  <div ref={mobileSentinelRef} className="pt-4 pb-2 flex flex-col items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={loadMoreLiked}
+                      disabled={loadingMoreLiked}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-dark-surface-container-low border border-dark-outline-variant text-xs font-semibold text-dark-on-surface active:scale-95 transition-transform disabled:opacity-60"
+                    >
+                      {loadingMoreLiked && <Loader2 size={14} className="animate-spin text-accent" />}
+                      <span>
+                        {loadingMoreLiked
+                          ? 'Загрузка...'
+                          : `Загрузить ещё (показано ${likedTracks.length} из ${totalLikedCounter})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -358,7 +446,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
             >
               <Heart size={14} fill={subTab === 'liked' ? 'currentColor' : 'none'} />
               <span>Любимые треки</span>
-              <span className="opacity-70 font-mono">({visibleLiked.length})</span>
+              <span className="opacity-70 font-mono">({filterQuery ? visibleLiked.length : totalLikedCounter})</span>
             </button>
 
             <button
@@ -443,6 +531,23 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                   playbackSource="Любимые"
                 />
               ))}
+              {hasMoreLiked && (
+                <div ref={desktopSentinelRef} className="pt-5 pb-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={loadMoreLiked}
+                    disabled={loadingMoreLiked}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-dark-surface-container-low border border-dark-outline-variant hover:border-accent/50 text-xs font-semibold text-dark-on-surface cursor-pointer disabled:opacity-60"
+                  >
+                    {loadingMoreLiked && <Loader2 size={14} className="animate-spin text-accent" />}
+                    <span>
+                      {loadingMoreLiked
+                        ? 'Подгружаем следующие 100...'
+                        : `Загрузить ещё (показано ${likedTracks.length} из ${totalLikedCounter})`}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           )
         ) : loadingPlaylists ? (

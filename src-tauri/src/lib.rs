@@ -142,6 +142,8 @@ pub fn run() {
             cmd_send_rotor_feedback,
             // Library, Artists, Albums & Landing
             cmd_get_landing,
+            cmd_get_liked_track_ids,
+            cmd_get_tracks_by_ids,
             cmd_get_liked_tracks,
             cmd_like_track,
             cmd_unlike_track,

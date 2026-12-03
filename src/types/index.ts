@@ -42,12 +42,22 @@ export interface ArtistDetails {
   also_albums: Album[];
   similar_artists: Artist[];
   likes_count?: number;
+  monthly_listeners?: number;
+  monthly_listeners_delta?: number;
+  tracks_count?: number;
+  albums_count?: number;
   ratings?: {
     month: number;
     week?: number;
     day?: number;
   };
   description?: string;
+}
+
+export interface LikedTrackRef {
+  id: string;
+  album_id?: string;
+  timestamp?: string;
 }
 
 export interface AlbumDetails {
@@ -76,7 +86,7 @@ export interface AppUpdateInfo {
   download_url?: string;
   html_url?: string;
   asset_name?: string;
-  source: 'tauri' | 'github';
+  source: 'tauri' | 'github' | 'pwa';
 }
 
 export interface SearchResults {

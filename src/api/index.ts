@@ -7,6 +7,7 @@ import type {
   CacheStats,
   CustomWaveOptions,
   LandingData,
+  LikedTrackRef,
   Playlist,
   RotorStation,
   SearchResults,
@@ -127,6 +128,16 @@ export async function sendRotorFeedback(
 }
 
 // Library & Search
+export async function getLikedTrackIds(): Promise<LikedTrackRef[]> {
+  if (!isTauri()) return web.getLikedTrackIds();
+  return invoke('cmd_get_liked_track_ids');
+}
+
+export async function getTracksByIds(ids: string[]): Promise<TrackItem[]> {
+  if (!isTauri()) return web.getTracksByIds(ids);
+  return invoke('cmd_get_tracks_by_ids', { ids });
+}
+
 export async function getLikedTracks(): Promise<TrackItem[]> {
   if (!isTauri()) return web.getLikedTracks();
   return invoke('cmd_get_liked_tracks');

@@ -8,11 +8,13 @@ import {
   Loader2,
   Disc,
   Settings,
+  Download,
 } from 'lucide-react';
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
 import { useNavigationStore } from '../store/navigationStore';
+import { useUpdaterStore } from '../store/updaterStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { TrackItemRow } from '../components/TrackItemRow';
 import { ArtistLinks } from '../components/ArtistLinks';
@@ -25,9 +27,9 @@ interface LandingPageProps {
 }
 
 const CHARACTER_CHIPS = [
-  { id: 'favorite', label: 'Любимое', desc: 'Сфера' },
-  { id: 'discover', label: 'Незнакомое', desc: 'Призма' },
-  { id: 'popular', label: 'Популярное', desc: 'Корона' },
+  { id: 'favorite', label: 'Любимое' },
+  { id: 'discover', label: 'Незнакомое' },
+  { id: 'popular', label: 'Популярное' },
 ] as const;
 
 const MOOD_CHIPS = [
@@ -55,6 +57,11 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
 
   const setWaveSettingsOpen = useWindowStore((s) => s.setWaveSettingsOpen);
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
+  const setYearRecapOpen = useWindowStore((s) => s.setYearRecapOpen);
+
+  const updateStatus = useUpdaterStore((s) => s.status);
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
 
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
   const openAlbum = useNavigationStore((s) => s.openAlbum);
@@ -174,6 +181,20 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
         p.header?.toLowerCase().includes('дня')
     ) || personalPlaylists[2];
 
+  const yearRecapPlaylist = personalPlaylists.find(
+    (p) =>
+      p.title.includes('2026') ||
+      p.title.includes('2025') ||
+      p.title.toLowerCase().includes('итог')
+  );
+
+  const bentoKinds = new Set<number>(
+    [dailyMixPlaylist?.kind, premierePlaylist?.kind, dejavuPlaylist?.kind].filter(
+      (k): k is number => typeof k === 'number'
+    )
+  );
+  const extraPersonalPlaylists = personalPlaylists.filter((p) => !bentoKinds.has(p.kind));
+
   // ==========================================
   // MOBILE VIEW: 01-home-flow.html
   // ==========================================
@@ -216,6 +237,32 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
 
         {/* Main Flow Content */}
         <main className="flex-1 flex flex-col gap-section px-page-margin pt-gutter-xs">
+          {/* Update Available Pill (PWA / Mobile) */}
+          {updateStatus === 'available' && updateInfo && (
+            <button
+              type="button"
+              onClick={() => openWhatsNew('update')}
+              className="w-full p-3 rounded-2xl bg-accent/15 border border-accent/45 flex items-center justify-between gap-3 text-left active:scale-[0.99] transition-transform cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-accent text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <Download size={16} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-dark-on-surface truncate">
+                    Доступно обновление v{updateInfo.latest_version}
+                  </div>
+                  <div className="text-[11px] text-dark-on-surface-variant truncate">
+                    Нажмите, чтобы посмотреть изменения и обновить
+                  </div>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-accent text-white text-[11px] font-bold shrink-0">
+                Обновить
+              </span>
+            </button>
+          )}
+
           {/* 1. Open Dynamic Wave Stage (Acoustic Orb) */}
           <section aria-label="Живая Волна" className="relative flex flex-col items-center text-center gap-gutter-sm pt-gutter-xs">
             {/* Ambient Glow */}
@@ -282,10 +329,10 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
 
             {/* Character & Mood Filter Rows */}
             <div className="w-full flex flex-col gap-2 pt-1">
-              {/* Row 1: Character (Форма ядра) */}
+              {/* Row 1: Character */}
               <div className="w-full overflow-x-auto no-scrollbar py-0.5 overscroll-x-contain touch-pan-x">
-                <div className="inline-flex items-center gap-1.5 px-1" role="group" aria-label="Характер Волны (Форма)">
-                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider pl-1 pr-1 shrink-0">Форма:</span>
+                <div className="inline-flex items-center gap-1.5 px-1" role="group" aria-label="Характер Волны">
+                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider pl-1 pr-1 shrink-0">Характер:</span>
                   {CHARACTER_CHIPS.map((chip) => {
                     const isPressed = Boolean(waveMode && waveSettings?.character === chip.id);
                     return (
@@ -301,17 +348,16 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                         }`}
                       >
                         <span className="font-label text-label-sm">{chip.label}</span>
-                        <span className="text-[10px] opacity-60">({chip.desc})</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Row 2: Mood & Activity (Цвет ауры) */}
+              {/* Row 2: Mood & Activity */}
               <div className="w-full overflow-x-auto no-scrollbar py-0.5 overscroll-x-contain touch-pan-x">
-                <div className="inline-flex items-center gap-1.5 px-1" role="group" aria-label="Настроение потока (Цвет)">
-                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider pl-1 pr-1 shrink-0">Цвет:</span>
+                <div className="inline-flex items-center gap-1.5 px-1" role="group" aria-label="Настроение потока">
+                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider pl-1 pr-1 shrink-0">Настроение:</span>
                   {MOOD_CHIPS.map((chip) => {
                     const isPressed = Boolean(
                       waveMode &&
@@ -337,6 +383,42 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                   })}
                 </div>
               </div>
+            </div>
+          </section>
+
+          {/* 1b. Year Recap 2026 Banner (Mobile) */}
+          <section
+            onClick={() => setYearRecapOpen(true)}
+            className="rounded-2xl p-4 bg-gradient-to-r from-[#FF3B5C]/25 via-[#7C3AED]/20 to-dark-surface-container border border-accent/40 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-transform shadow-lg"
+          >
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-accent">
+                <Sparkles size={12} />
+                <span>Итоги года</span>
+              </div>
+              <h2 className="font-display text-lg font-extrabold text-dark-on-surface mt-0.5">
+                Твой 2026 в музыке
+              </h2>
+              <p className="text-xs text-dark-on-surface-variant truncate">
+                {yearRecapPlaylist
+                  ? `Плейлист «${yearRecapPlaylist.title}», топ-треки и артисты`
+                  : 'Топ треков, любимые артисты, ритм года и постер'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {yearRecapPlaylist && (
+                <button
+                  type="button"
+                  onClick={(e) => handleQuickPlayPlaylist(e, yearRecapPlaylist)}
+                  aria-label={`Слушать ${yearRecapPlaylist.title}`}
+                  className="w-9 h-9 rounded-full bg-dark-surface-container-high border border-white/15 text-dark-on-surface flex items-center justify-center active:scale-95"
+                >
+                  <Play size={15} fill="currentColor" className="ml-0.5" />
+                </button>
+              )}
+              <span className="px-3.5 py-2 rounded-full bg-accent text-white text-xs font-bold shadow-md">
+                Открыть
+              </span>
             </div>
           </section>
 
@@ -450,6 +532,43 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 )}
               </div>
             </div>
+
+            {extraPersonalPlaylists.length > 0 && (
+              <div className="w-full overflow-x-auto no-scrollbar py-1 overscroll-x-contain touch-pan-x">
+                <div className="inline-flex items-stretch gap-3 px-0.5">
+                  {extraPersonalPlaylists.map((pl) => (
+                    <article
+                      key={pl.kind}
+                      onClick={() => handleSelectPlaylist(pl)}
+                      className="w-36 shrink-0 rounded-xl bg-dark-surface-container-low p-2.5 flex flex-col gap-2 border border-dark-outline-variant cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <div className="relative w-full aspect-square rounded-lg overflow-hidden bg-dark-surface-container">
+                        {pl.cover_uri ? (
+                          <img
+                            src={formatCoverUrl(pl.cover_uri, '300x300')}
+                            alt={pl.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-accent">
+                            <Sparkles size={26} />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-dark-on-surface truncate">
+                          {pl.title}
+                        </div>
+                        <div className="font-mono text-[11px] text-muted truncate mt-0.5 tabular-nums">
+                          {pl.track_count} треков
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* 3. Live Chart Strip (Топ-100) — unified TrackItemRow with swipe-to-queue */}
@@ -541,8 +660,20 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
           <p className="text-body-sm text-muted mt-1">Рекомендации, Моя Волна и тренды</p>
         </div>
 
-        {/* View Switcher: Главное / Чарт */}
-        <div className="flex gap-1 bg-dark-surface-container-low p-1 rounded-lg border border-dark-outline-variant">
+        {/* View Switcher & Quick Update Action */}
+        <div className="flex items-center gap-3">
+          {updateStatus === 'available' && updateInfo && (
+            <button
+              type="button"
+              onClick={() => openWhatsNew('update')}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-accent/15 hover:bg-accent/25 border border-accent/50 text-accent text-xs font-bold cursor-pointer transition-colors"
+            >
+              <Download size={14} />
+              <span>Доступно обновление v{updateInfo.latest_version}</span>
+            </button>
+          )}
+
+          <div className="flex gap-1 bg-dark-surface-container-low p-1 rounded-lg border border-dark-outline-variant">
           <button
             type="button"
             onClick={() => setViewMode('overview')}
@@ -554,22 +685,63 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
           >
             Главное
           </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('chart')}
-            className={`px-4 py-1.5 rounded-md text-label-sm font-semibold transition-colors ${
-              viewMode === 'chart'
-                ? 'bg-dark-on-surface text-dark-surface'
-                : 'text-muted hover:text-dark-on-surface'
-            }`}
-          >
-            Чарт Топ-100
-          </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('chart')}
+              className={`px-4 py-1.5 rounded-md text-label-sm font-semibold transition-colors ${
+                viewMode === 'chart'
+                  ? 'bg-dark-on-surface text-dark-surface'
+                  : 'text-muted hover:text-dark-on-surface'
+              }`}
+            >
+              Чарт Топ-100
+            </button>
+          </div>
         </div>
       </div>
 
       {viewMode === 'overview' ? (
         <>
+          {/* Year Recap 2026 Banner (Desktop) */}
+          <section
+            onClick={() => setYearRecapOpen(true)}
+            className="mb-7 p-5 rounded-2xl bg-gradient-to-r from-[#FF3B5C]/25 via-[#7C3AED]/15 to-dark-surface-container-low border border-accent/40 flex items-center justify-between gap-6 cursor-pointer hover:border-accent/70 transition-all shadow-lg"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-accent text-white flex items-center justify-center shrink-0 shadow-lg shadow-accent/30">
+                <Sparkles size={22} />
+              </div>
+              <div className="min-w-0">
+                <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-accent">
+                  Итоги года 2026
+                </div>
+                <h2 className="font-display text-xl font-extrabold text-dark-on-surface">
+                  Твой музыкальный 2026 год уже готов
+                </h2>
+                <p className="text-xs text-muted mt-0.5 truncate">
+                  {yearRecapPlaylist
+                    ? `Главные треки, любимые артисты, плейлист «${yearRecapPlaylist.title}» и постер`
+                    : 'Топ треков, любимые артисты, ритм года по месяцам и постер PNG'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {yearRecapPlaylist && (
+                <button
+                  type="button"
+                  onClick={(e) => handleQuickPlayPlaylist(e, yearRecapPlaylist)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-dark-surface-container-high hover:bg-white/10 border border-white/15 text-xs font-semibold text-dark-on-surface cursor-pointer"
+                >
+                  <Play size={14} fill="currentColor" />
+                  <span>{yearRecapPlaylist.title}</span>
+                </button>
+              )}
+              <span className="px-5 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold shadow-md shadow-accent/25">
+                Смотреть итоги
+              </span>
+            </div>
+          </section>
+
           {/* HERO: Моя Волна (Acoustic Fluid Orb Stage) */}
           <section className="mb-9 p-8 rounded-3xl bg-gradient-to-r from-dark-surface-container via-dark-surface-container-low to-dark-surface border border-dark-outline-variant flex items-center justify-between gap-8 shadow-2xl relative overflow-hidden">
             {/* Ambient Glow */}
@@ -610,7 +782,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               <div className="flex flex-col gap-2.5 pt-1">
                 {/* Character row */}
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider shrink-0 w-14">Форма:</span>
+                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider shrink-0 w-24">Характер:</span>
                   <div className="flex flex-wrap gap-1.5">
                     {CHARACTER_CHIPS.map((chip) => {
                       const isActive = Boolean(waveMode && waveSettings?.character === chip.id);
@@ -625,7 +797,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                               : 'bg-dark-surface-container-high border-dark-outline-variant text-muted hover:text-dark-on-surface'
                           }`}
                         >
-                          {chip.label} <span className="text-[10px] opacity-60">({chip.desc})</span>
+                          {chip.label}
                         </button>
                       );
                     })}
@@ -634,7 +806,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
 
                 {/* Mood row */}
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider shrink-0 w-14">Цвет:</span>
+                  <span className="text-[11px] font-mono text-muted/70 uppercase tracking-wider shrink-0 w-24">Настроение:</span>
                   <div className="flex flex-wrap gap-1.5">
                     {MOOD_CHIPS.map((chip) => {
                       const isActive = Boolean(
