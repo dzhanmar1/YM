@@ -159,7 +159,7 @@ float fbm2(vec2 p) {
   float v = 0.0;
   float a = 0.5;
   mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 3; i++) {
     v += a * vnoise(p);
     p = m * p * 2.02 + vec2(3.1, 1.7);
     a *= 0.5;
@@ -509,20 +509,23 @@ void main() {
   vec2 radialDir = r > 0.0001 ? (uv / r) : vec2(0.0);
 
   float R0 = evalOrbRadius(uv);
-  float alphaG = 0.0;
-  vec3 colCenter = shadeSphere(uv, R0, alphaG);
-
-  float rimZone = smoothstep(R0 * 0.46, R0 * 1.05, r);
-  float alphaR = 0.0, alphaB = 0.0;
-  vec3 colR = shadeSphere(uv - radialDir * chromaAmt * rimZone, R0, alphaR);
-  vec3 colB = shadeSphere(uv + radialDir * chromaAmt * rimZone, R0, alphaB);
-
-  vec3 orbColor = vec3(
-    mix(colCenter.r, colR.r, 0.78 * rimZone),
-    colCenter.g,
-    mix(colCenter.b, colB.b, 0.78 * rimZone)
-  );
-  float orbAlpha = max(alphaG, max(alphaR, alphaB) * 0.76);
+  vec3 orbColor = vec3(0.0);
+  float orbAlpha = 0.0;
+  if (r < R0 + 0.045) {
+    float alphaG = 0.0;
+    vec3 colCenter = shadeSphere(uv, R0, alphaG);
+    float rimZone = smoothstep(R0 * 0.52, R0 * 1.04, r);
+    float edgeSoft = 0.016 + u_subBass * 0.011 + u_kick * 0.005;
+    float dispR = chromaAmt * rimZone;
+    float alphaR = 1.0 - smoothstep(R0 - edgeSoft, R0 + edgeSoft, r - dispR);
+    float alphaB = 1.0 - smoothstep(R0 - edgeSoft, R0 + edgeSoft, r + dispR);
+    orbColor = vec3(
+      colCenter.r * (1.0 + 0.22 * rimZone * (alphaR - alphaG + 0.35)),
+      colCenter.g,
+      colCenter.b * (1.0 + 0.24 * rimZone * (alphaB - alphaG + 0.35))
+    );
+    orbAlpha = max(alphaG, max(alphaR, alphaB) * 0.82);
+  }
 
   // 1) Organic plasma wisps around orb perimeter
   float auraEnergy = clamp(u_subBass * 0.56 + u_drop * 0.48 + u_mid * 0.34 + u_treble * 0.22 + u_kick * 0.18 + u_snare * 0.22, 0.0, 1.45);
@@ -832,10 +835,10 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   useEffect(() => {
     nowPlayingOpenRef.current = nowPlayingOpen;
     zenStageOpenRef.current = zenStageOpen;
-    if (!nowPlayingOpen) {
+    if (!nowPlayingOpen && (showAmbientBackground || !zenStageOpen)) {
       resumeLoopRef.current?.();
     }
-  }, [nowPlayingOpen, zenStageOpen]);
+  }, [nowPlayingOpen, zenStageOpen, showAmbientBackground]);
 
   useEffect(() => {
     waveSettingsRef.current = waveSettings;
@@ -894,7 +897,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
 
     const gl = canvas.getContext('webgl2', {
       alpha: true,
-      antialias: true,
+      antialias: false,
       premultipliedAlpha: true,
       powerPreference: 'high-performance',
     });
@@ -1022,7 +1025,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       (/iPad|iPhone|iPod|Android/i.test(navigator.userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
     let dprScale = 1.0;
-    const maxDpr = isMobileDevice ? 1.5 : 2.5;
+    const maxDpr = 1.5;
     let currentDpr = Math.min((window.devicePixelRatio || 1) * dprScale, maxDpr);
     let orbCenterNDC: [number, number] = [0, 0];
 
@@ -1041,7 +1044,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       orbCenterNDC = [cx * 2 - 1, 1 - cy * 2];
 
       if (bgGl && bgCanvas) {
-        const bgMax = isMobileDevice ? 0.75 : 1.0;
+        const bgMax = isMobileDevice ? 0.5 : 0.6;
         const bw = Math.max(1, Math.round(window.innerWidth * bgMax * dprScale));
         const bh = Math.max(1, Math.round(window.innerHeight * bgMax * dprScale));
         if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
@@ -1094,7 +1097,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
 
     const shouldPauseRender = () =>
       document.visibilityState === 'hidden' ||
-      (nowPlayingOpenRef.current && !zenStageOpenRef.current) ||
+      (!showAmbientBackground && (nowPlayingOpenRef.current || zenStageOpenRef.current)) ||
       !isInViewport;
 
     const triggerShock = (strength: number) => {
@@ -1118,8 +1121,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
         fpsAccumMs += rawDtMs;
         if (fpsFrames >= 24) {
           const avgFps = (fpsFrames * 1000) / Math.max(1, fpsAccumMs);
-          if (avgFps < 38 && dprScale > 0.65 && now - lastResizeDownscale > 3000) {
-            dprScale = Math.max(0.65, Math.round((dprScale * 0.8) * 100) / 100);
+          if (avgFps < 45 && dprScale > 0.5 && now - lastResizeDownscale > 2500) {
+            dprScale = Math.max(0.5, Math.round((dprScale * 0.8) * 100) / 100);
             lastResizeDownscale = now;
             handleResize();
           }

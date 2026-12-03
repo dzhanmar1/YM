@@ -40,6 +40,13 @@ import { triggerHaptic } from '../utils/haptics';
 import { supportsAirPlay, triggerAirPlayPicker } from '../utils/audioBridge';
 
 export function ImmersiveNowPlaying() {
+  const nowPlayingOpen = useWindowStore((s) => s.nowPlayingOpen);
+  const studioPlayerOpen = useWindowStore((s) => s.studioPlayerOpen);
+  if (!nowPlayingOpen && !studioPlayerOpen) return null;
+  return <ImmersiveNowPlayingContent />;
+}
+
+function ImmersiveNowPlayingContent() {
   const isMobile = useIsMobile();
   const nowPlayingOpen = useWindowStore((s) => s.nowPlayingOpen);
   const studioPlayerOpen = useWindowStore((s) => s.studioPlayerOpen);

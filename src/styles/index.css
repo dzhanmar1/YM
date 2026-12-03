@@ -276,11 +276,11 @@ input, textarea {
   outline-offset: 2px;
 }
 
-/* Living Acoustic Glass Design Utilities (v0.3.0) */
+/* Living Acoustic Glass Design Utilities (v0.3.0 / optimized v0.4.1) */
 .glass-surface {
-  background: rgba(21, 24, 34, 0.8);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  background: rgba(21, 24, 34, 0.86);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
@@ -425,4 +425,55 @@ input, textarea {
     opacity: 0.7;
     transform: scale(0.96);
   }
+}
+
+/* Zen Mode Kinetic Lyrics Cinema (GPU transform/opacity only) */
+@keyframes zenLyricEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes zenWordRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes zenLineProgress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-zen-lyric-enter {
+  animation: zenLyricEnter 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-zen-word {
+  display: inline-block;
+  animation: zenWordRise 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-zen-progress {
+  transform-origin: left center;
+  animation-name: zenLineProgress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
 }

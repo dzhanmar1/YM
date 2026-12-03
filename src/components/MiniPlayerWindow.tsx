@@ -98,6 +98,7 @@ export function MiniPlayerWindow() {
 
   const [baseMode, setBaseMode] = useState<MiniBaseMode>(readSavedMode);
   const [activeDrawer, setActiveDrawer] = useState<MiniDrawerTab>(null);
+  const [isMiniVisible, setIsMiniVisible] = useState(false);
 
   const baseModeRef = useRef<MiniBaseMode>(baseMode);
   baseModeRef.current = baseMode;
@@ -193,18 +194,34 @@ export function MiniPlayerWindow() {
     };
   }, []);
 
-  // Listen to player state, time sync, energy & show signal
+  // Track mini-window visibility so 60fps canvas loop stops completely when hidden
+  useEffect(() => {
+    getCurrentWindow()
+      .isVisible()
+      .then((vis) => setIsMiniVisible(vis))
+      .catch(() => {});
+  }, []);
+
+  // Listen to player state, time sync, energy & show/hide signals
   useEffect(() => {
     let uState: (() => void) | undefined;
     let uTime: (() => void) | undefined;
     let uShow: (() => void) | undefined;
+    let uHide: (() => void) | undefined;
     let uEnergy: (() => void) | undefined;
 
     listen('mini-show', () => {
+      setIsMiniVisible(true);
       setActiveDrawer(null);
       resizeWindow(baseModeRef.current, null);
     }).then((fn) => {
       uShow = fn;
+    });
+
+    listen('mini-hide', () => {
+      setIsMiniVisible(false);
+    }).then((fn) => {
+      uHide = fn;
     });
 
     listen<MiniMetaState & Partial<MiniTimeState>>('player-state', (event) => {
@@ -252,37 +269,55 @@ export function MiniPlayerWindow() {
 
     return () => {
       if (uShow) uShow();
+      if (uHide) uHide();
       if (uState) uState();
       if (uTime) uTime();
       if (uEnergy) uEnergy();
     };
   }, [resizeWindow]);
 
-  // Background audio spectrum & smooth waveform canvas
+  // Background audio spectrum & smooth waveform canvas (runs ONLY when mini window is visible)
   useEffect(() => {
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    if (!isMiniVisible) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
     let animId = 0;
     let smoothBass = 0;
     const smoothBars = new Float32Array(8);
+    let cachedW = canvas.clientWidth || 352;
+    let cachedH = canvas.clientHeight || 164;
 
-    const renderBg = () => {
+    const syncCanvasSize = () => {
       const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        cachedW = rect.width;
+        cachedH = rect.height;
+      }
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const targetW = Math.floor(rect.width * dpr);
-      const targetH = Math.floor(rect.height * dpr);
-
+      const targetW = Math.floor(cachedW * dpr);
+      const targetH = Math.floor(cachedH * dpr);
       if (targetW > 0 && targetH > 0 && (canvas.width !== targetW || canvas.height !== targetH)) {
         canvas.width = targetW;
         canvas.height = targetH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
 
-      const w = rect.width;
-      const h = rect.height;
+    syncCanvasSize();
+    const ro = new ResizeObserver(syncCanvasSize);
+    ro.observe(canvas);
+
+    const renderBg = () => {
+      if (!isMiniVisible) return;
+      const w = cachedW;
+      const h = cachedH;
       ctx.clearRect(0, 0, w, h);
 
       const target = audioEnergyRef.current;
@@ -331,9 +366,10 @@ export function MiniPlayerWindow() {
 
     animId = requestAnimationFrame(renderBg);
     return () => {
+      ro.disconnect();
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [meta.isPlaying, baseMode, activeDrawer]);
+  }, [isMiniVisible, meta.isPlaying, baseMode, activeDrawer]);
 
   const sendAction = useCallback(async (action: string, payload?: unknown) => {
     const now = Date.now();

@@ -697,6 +697,7 @@ pub fn cmd_show_mini_player(app: AppHandle) -> Result<(), String> {
             let _ = mini_win.emit("mini-show", ());
         }
         if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.emit("mini-visibility", true);
             main_win.hide().map_err(|e| e.to_string())?;
         }
     }
@@ -712,11 +713,13 @@ pub fn cmd_hide_mini_player(app: AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
     {
         if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.emit("mini-visibility", false);
             let _ = main_win.unminimize();
             main_win.show().map_err(|e| e.to_string())?;
             main_win.set_focus().map_err(|e| e.to_string())?;
         }
         if let Some(mini_win) = app.get_webview_window("mini") {
+            let _ = mini_win.emit("mini-hide", ());
             let _ = mini_win.hide();
         }
     }
@@ -730,12 +733,15 @@ pub fn cmd_hide_mini_player(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn cmd_mini_action(app: AppHandle, action: String, payload: Option<String>) -> Result<(), String> {
     let event_payload = serde_json::json!({ "action": action, "payload": payload });
-    let _ = app.emit("mini-action", &event_payload);
     #[cfg(desktop)]
     {
         if let Some(main_win) = app.get_webview_window("main") {
             let _ = main_win.emit("mini-action", &event_payload);
         }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app.emit("mini-action", &event_payload);
     }
     Ok(())
 }
@@ -744,12 +750,17 @@ pub fn cmd_mini_action(app: AppHandle, action: String, payload: Option<String>) 
 pub fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), String> {
     let val: serde_json::Value = serde_json::from_str(&state_json)
         .map_err(|e| e.to_string())?;
-    let _ = app.emit("player-state", &val);
     #[cfg(desktop)]
     {
         if let Some(mini_win) = app.get_webview_window("mini") {
-            let _ = mini_win.emit("player-state", &val);
+            if mini_win.is_visible().unwrap_or(false) {
+                let _ = mini_win.emit("player-state", &val);
+            }
         }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app.emit("player-state", &val);
     }
     Ok(())
 }
@@ -760,12 +771,17 @@ pub fn cmd_emit_player_time(app: AppHandle, current_time: f64, active_line_index
         "currentTime": current_time,
         "activeLineIndex": active_line_index,
     });
-    let _ = app.emit("player-time", &payload);
     #[cfg(desktop)]
     {
         if let Some(mini_win) = app.get_webview_window("mini") {
-            let _ = mini_win.emit("player-time", &payload);
+            if mini_win.is_visible().unwrap_or(false) {
+                let _ = mini_win.emit("player-time", &payload);
+            }
         }
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app.emit("player-time", &payload);
     }
     Ok(())
 }
@@ -861,9 +877,11 @@ pub fn cmd_restore_main(app: AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
     {
         if let Some(mini_win) = app.get_webview_window("mini") {
+            let _ = mini_win.emit("mini-hide", ());
             let _ = mini_win.hide();
         }
         if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.emit("mini-visibility", false);
             let _ = main_win.unminimize();
             main_win.show().map_err(|e| e.to_string())?;
             main_win.set_focus().map_err(|e| e.to_string())?;

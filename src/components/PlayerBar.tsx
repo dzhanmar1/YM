@@ -24,6 +24,103 @@ import { ArtistLinks } from './ArtistLinks';
 import { formatCoverUrl, formatDuration } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 
+interface PlayerScrubberProps {
+  hasTrack: boolean;
+  duration: number;
+  seek: (time: number) => void;
+}
+
+function PlayerScrubber({ hasTrack, duration, seek }: PlayerScrubberProps) {
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubPercent, setScrubPercent] = useState<number | null>(null);
+  const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const scrubberRef = useRef<HTMLDivElement>(null);
+
+  const calculateScrubRatio = useCallback((clientX: number) => {
+    if (!scrubberRef.current) return 0;
+    const rect = scrubberRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  }, []);
+
+  const handleScrubberMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !hasTrack) return;
+    e.preventDefault();
+    setIsScrubbing(true);
+    const initialRatio = calculateScrubRatio(e.clientX);
+    setScrubPercent(initialRatio * 100);
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const ratio = calculateScrubRatio(moveEvent.clientX);
+      setScrubPercent(ratio * 100);
+    };
+
+    const onMouseUp = (upEvent: MouseEvent) => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      setIsScrubbing(false);
+      setScrubPercent(null);
+      const finalRatio = calculateScrubRatio(upEvent.clientX);
+      seek(finalRatio * (duration || 1));
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const currentPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const displayedPercent = isScrubbing && scrubPercent !== null ? scrubPercent : currentPercent;
+  const previewTimeSec =
+    hoverPercent !== null && duration > 0 ? (hoverPercent / 100) * duration : null;
+
+  return (
+    <div className="w-full flex items-center gap-2.5">
+      <span className="font-mono text-[11px] text-muted w-9 text-right tabular-nums shrink-0">
+        {formatDuration((isScrubbing && scrubPercent !== null ? (scrubPercent / 100) * duration : currentTime) * 1000)}
+      </span>
+
+      <div
+        ref={scrubberRef}
+        onMouseDown={handleScrubberMouseDown}
+        onMouseMove={(e) => {
+          if (!duration) return;
+          setHoverPercent(calculateScrubRatio(e.clientX) * 100);
+        }}
+        onMouseLeave={() => setHoverPercent(null)}
+        className="group relative flex-1 h-4 flex items-center cursor-pointer"
+      >
+        {previewTimeSec !== null && hoverPercent !== null && (
+          <div
+            className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded-md bg-dark-surface-container-highest border border-white/10 font-mono text-[10px] text-white shadow-lg"
+            style={{ left: `${hoverPercent}%` }}
+          >
+            {formatDuration(previewTimeSec * 1000)}
+          </div>
+        )}
+
+        <div className="w-full h-[3px] group-hover:h-[5px] transition-all rounded-full bg-white/[0.12] relative overflow-hidden">
+          <div
+            className="h-full rounded-full transition-[width] duration-75"
+            style={{
+              width: `${Math.min(100, Math.max(0, displayedPercent))}%`,
+              backgroundColor: 'var(--dynamic-accent)',
+            }}
+          />
+        </div>
+        <div
+          className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity"
+          style={{ left: `${Math.min(100, Math.max(0, displayedPercent))}%` }}
+        />
+      </div>
+
+      <span className="font-mono text-[11px] text-muted w-9 text-left tabular-nums shrink-0">
+        {formatDuration(duration * 1000)}
+      </span>
+    </div>
+  );
+}
+
 export function PlayerBar() {
   const sideDrawer = useWindowStore((s) => s.sideDrawer);
   const setSideDrawer = useWindowStore((s) => s.setSideDrawer);
@@ -35,7 +132,6 @@ export function PlayerBar() {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const isLoading = usePlayerStore((s) => s.isLoading);
-  const currentTime = usePlayerStore((s) => s.currentTime);
   const duration = usePlayerStore((s) => s.duration);
   const shuffle = usePlayerStore((s) => s.shuffle);
   const repeat = usePlayerStore((s) => s.repeat);
@@ -60,43 +156,7 @@ export function PlayerBar() {
       : `${streamMeta.codec.toUpperCase()} ${streamMeta.bitrate}`
     : null;
 
-  const [isScrubbing, setIsScrubbing] = useState(false);
-  const [scrubPercent, setScrubPercent] = useState<number | null>(null);
-  const [hoverPercent, setHoverPercent] = useState<number | null>(null);
   const [heartAnimating, setHeartAnimating] = useState(false);
-  const scrubberRef = useRef<HTMLDivElement>(null);
-
-  const calculateScrubRatio = useCallback((clientX: number) => {
-    if (!scrubberRef.current) return 0;
-    const rect = scrubberRef.current.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  }, []);
-
-  const handleScrubberMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !currentTrack) return;
-    e.preventDefault();
-    setIsScrubbing(true);
-    const initialRatio = calculateScrubRatio(e.clientX);
-    setScrubPercent(initialRatio * 100);
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const ratio = calculateScrubRatio(moveEvent.clientX);
-      setScrubPercent(ratio * 100);
-    };
-
-    const onMouseUp = (upEvent: MouseEvent) => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      setIsScrubbing(false);
-      setScrubPercent(null);
-      const finalRatio = calculateScrubRatio(upEvent.clientX);
-      seek(finalRatio * (duration || 1));
-    };
-
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
 
   const handleLikeClick = () => {
     if (!currentTrack) return;
@@ -105,11 +165,6 @@ export function PlayerBar() {
     setTimeout(() => setHeartAnimating(false), 380);
     toggleLike(currentTrack);
   };
-
-  const currentPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
-  const displayedPercent = isScrubbing && scrubPercent !== null ? scrubPercent : currentPercent;
-  const previewTimeSec =
-    hoverPercent !== null && duration > 0 ? (hoverPercent / 100) * duration : null;
 
   return (
     <div className="px-3 pb-3 pt-1 shrink-0 z-40 select-none">
@@ -270,49 +325,11 @@ export function PlayerBar() {
           </div>
 
           {/* Interactive Scrubber */}
-          <div className="w-full flex items-center gap-2.5">
-            <span className="font-mono text-[11px] text-muted w-9 text-right tabular-nums shrink-0">
-              {formatDuration((isScrubbing && scrubPercent !== null ? (scrubPercent / 100) * duration : currentTime) * 1000)}
-            </span>
-
-            <div
-              ref={scrubberRef}
-              onMouseDown={handleScrubberMouseDown}
-              onMouseMove={(e) => {
-                if (!duration) return;
-                setHoverPercent(calculateScrubRatio(e.clientX) * 100);
-              }}
-              onMouseLeave={() => setHoverPercent(null)}
-              className="group relative flex-1 h-4 flex items-center cursor-pointer"
-            >
-              {previewTimeSec !== null && hoverPercent !== null && (
-                <div
-                  className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded-md bg-dark-surface-container-highest border border-white/10 font-mono text-[10px] text-white shadow-lg"
-                  style={{ left: `${hoverPercent}%` }}
-                >
-                  {formatDuration(previewTimeSec * 1000)}
-                </div>
-              )}
-
-              <div className="w-full h-[3px] group-hover:h-[5px] transition-all rounded-full bg-white/[0.12] relative overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-[width] duration-75"
-                  style={{
-                    width: `${Math.min(100, Math.max(0, displayedPercent))}%`,
-                    backgroundColor: 'var(--dynamic-accent)',
-                  }}
-                />
-              </div>
-              <div
-                className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity"
-                style={{ left: `${Math.min(100, Math.max(0, displayedPercent))}%` }}
-              />
-            </div>
-
-            <span className="font-mono text-[11px] text-muted w-9 text-left tabular-nums shrink-0">
-              {formatDuration(duration * 1000)}
-            </span>
-          </div>
+          <PlayerScrubber
+            hasTrack={Boolean(currentTrack)}
+            duration={duration}
+            seek={seek}
+          />
         </div>
 
         {/* RIGHT: Quality, EQ, Lyrics/Queue & Volume */}

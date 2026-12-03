@@ -1,6 +1,6 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { listen, emit } from '@tauri-apps/api/event';
+import { listen, emitTo } from '@tauri-apps/api/event';
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
 import { useLyricsStore } from '../store/lyricsStore';
@@ -43,6 +43,8 @@ export function AudioEngine() {
   const isGraphInitialized = useRef(false);
   const isEqChainConnected = useRef(false);
   const isCompressorConnected = useRef(false);
+  const [miniVisible, setMiniVisible] = useState(false);
+  const miniVisibleRef = useRef(false);
 
   const crossfadingRef = useRef(false);
   const crossfadeCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -700,7 +702,10 @@ export function AudioEngine() {
 
         setCurrentTime(cur);
         if (audio.buffered.length > 0) {
-          setBufferedTime(audio.buffered.end(audio.buffered.length - 1));
+          const nextBuf = audio.buffered.end(audio.buffered.length - 1);
+          if (Math.abs(nextBuf - usePlayerStore.getState().bufferedTime) > 0.5) {
+            setBufferedTime(nextBuf);
+          }
         }
 
         // Track listening progress for Weekly Stats
@@ -739,7 +744,7 @@ export function AudioEngine() {
           startCrossfadeToNext();
         }
 
-        if (isTauri()) {
+        if (isTauri() && miniVisibleRef.current) {
           const now = performance.now();
           if (now - lastTimeEmitRef.current >= 250) {
             lastTimeEmitRef.current = now;
@@ -987,7 +992,7 @@ export function AudioEngine() {
   // 10. Sync player state to mini window whenever metadata, controls, or wave mode change (Tauri desktop only)
   const lyricsForMini = useLyricsStore((s) => s.lyrics);
   const emitFullStateNow = useCallback(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || !miniVisibleRef.current) return;
     const isLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
     const activeEl = getActiveAudio();
     const curTime = activeEl ? activeEl.currentTime : 0;
@@ -1030,7 +1035,7 @@ export function AudioEngine() {
   ]);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || !miniVisible) return;
     if (emitStateTimerRef.current) clearTimeout(emitStateTimerRef.current);
     emitStateTimerRef.current = setTimeout(() => {
       emitStateTimerRef.current = null;
@@ -1042,18 +1047,37 @@ export function AudioEngine() {
         emitStateTimerRef.current = null;
       }
     };
-  }, [emitFullStateNow]);
+  }, [emitFullStateNow, miniVisible]);
 
   const emitFullStateRef = useRef(emitFullStateNow);
   useEffect(() => {
     emitFullStateRef.current = emitFullStateNow;
   }, [emitFullStateNow]);
 
-  // 10b. Stream lightweight audio energy to mini player window
+  // Listen to mini-player window visibility so IPC telemetry pauses completely when mini is hidden
   useEffect(() => {
     if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    listen<boolean>('mini-visibility', (event) => {
+      const vis = Boolean(event.payload);
+      miniVisibleRef.current = vis;
+      setMiniVisible(vis);
+      if (vis) {
+        emitFullStateRef.current();
+      }
+    }).then((u) => {
+      unlisten = u;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // 10b. Stream lightweight audio energy directly to mini window ONLY while visible
+  useEffect(() => {
+    if (!isTauri() || !miniVisible) return;
     if (!isPlaying) {
-      emit('audio-energy', {
+      emitTo('mini', 'audio-energy', {
         bass: 0,
         mid: 0,
         peak: 0,
@@ -1063,7 +1087,7 @@ export function AudioEngine() {
     }
 
     const interval = setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
+      if (!miniVisibleRef.current) return;
       const energy = audioVisualizer.getEnergy(true);
       const freq = audioVisualizer.getFrequencyData();
       const bars: number[] = [];
@@ -1071,16 +1095,16 @@ export function AudioEngine() {
       for (let i = 0; i < 8; i++) {
         bars.push(Math.round(((freq[i * step] || 0) / 255) * 100) / 100);
       }
-      emit('audio-energy', {
+      emitTo('mini', 'audio-energy', {
         bass: Math.round(energy.bass * 100) / 100,
         mid: Math.round(energy.mid * 100) / 100,
         peak: Math.round(energy.peak * 100) / 100,
         bars,
       }).catch(() => {});
-    }, 45);
+    }, 66);
 
     return () => clearInterval(interval);
-  }, [isPlaying]);
+  }, [isPlaying, miniVisible]);
 
   // 11. Listen for actions from mini window
   useEffect(() => {
@@ -1097,12 +1121,14 @@ export function AudioEngine() {
 
       switch (action) {
         case 'request_state':
-          emitFullStateRef.current();
-          if (activeAudio) {
-            invoke('cmd_emit_player_time', {
-              currentTime: activeAudio.currentTime,
-              activeLineIndex: lyricsStore.activeLineIndex,
-            }).catch(() => {});
+          if (miniVisibleRef.current) {
+            emitFullStateRef.current();
+            if (activeAudio) {
+              invoke('cmd_emit_player_time', {
+                currentTime: activeAudio.currentTime,
+                activeLineIndex: lyricsStore.activeLineIndex,
+              }).catch(() => {});
+            }
           }
           break;
         case 'toggle_play':

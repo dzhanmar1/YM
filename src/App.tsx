@@ -161,6 +161,10 @@ export function App() {
   // Browser / OS PopState & Mouse Side-Buttons (Back/Forward)
   useEffect(() => {
     const handlePopState = () => {
+      if (useWindowStore.getState().zenStageOpen) {
+        setZenStageOpen(false);
+        return;
+      }
       if (useWindowStore.getState().nowPlayingOpen) {
         setNowPlayingOpen(false);
         return;

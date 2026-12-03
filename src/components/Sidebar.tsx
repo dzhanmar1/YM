@@ -95,7 +95,7 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
   return (
     <aside
       aria-label="Боковая панель навигации"
-      className={`h-full shrink-0 flex flex-col border-r border-white/[0.06] bg-[#12151F]/80 backdrop-blur-xl transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] select-none z-20 ${
+      className={`h-full shrink-0 flex flex-col border-r border-white/[0.06] bg-[#12151F]/96 transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] select-none z-20 ${
         collapsed ? 'w-[74px]' : 'w-[228px]'
       }`}
     >
@@ -234,7 +234,7 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
           <Settings size={15} className="shrink-0" />
           {!collapsed && <span>Настройки</span>}
           {updateAvailable && (
-            <span className="w-2 h-2 rounded-full bg-accent shrink-0 shadow-[0_0_8px_#FF3B5C]" />
+            <span className="w-2 h-2 rounded-full bg-accent shrink-0 shadow-[0_0_8px_var(--accent)]" />
           )}
         </button>
 

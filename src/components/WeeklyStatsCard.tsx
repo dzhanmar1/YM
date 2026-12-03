@@ -97,7 +97,7 @@ export function WeeklyStatsCard({ compact = false }: { compact?: boolean }) {
 
   return (
     <section
-      className={`glass-surface rounded-2xl border border-white/[0.08] ${
+      className={`bg-[#151822]/92 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_12px_30px_-14px_rgba(0,0,0,0.65)] rounded-2xl border border-white/[0.08] ${
         compact ? 'p-4' : 'p-5'
       } flex flex-col gap-3.5`}
     >

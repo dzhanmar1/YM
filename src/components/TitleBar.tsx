@@ -138,7 +138,7 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       onMouseDown={handleTitleBarMouseDown}
-      className="h-12 shrink-0 flex items-center justify-between pl-3.5 pr-0 bg-[#10131C]/88 backdrop-blur-xl border-b border-white/[0.06] select-none z-50"
+      className="h-12 shrink-0 flex items-center justify-between pl-3.5 pr-0 bg-[#10131C]/96 border-b border-white/[0.06] select-none z-50"
     >
       {/* LEFT: Brand Mark + History Navigation */}
       <div data-tauri-drag-region className="flex items-center gap-3">
@@ -265,7 +265,7 @@ export function TitleBar({
           >
             <Settings size={14} />
             {updateAvailable && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-accent shadow-[0_0_8px_#FF3B5C]" />
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-accent shadow-[0_0_8px_var(--accent)]" />
             )}
           </button>
         </div>
