@@ -467,12 +467,10 @@ const server = http.createServer(async (req, res) => {
 
       res.writeHead(audioRes.statusCode || 200, responseHeaders);
 
-      // Prevent upstream socket leaks when client aborts/skips tracks rapidly
-      const cleanupUpstream = () => {
-        if (!audioRes.destroyed) audioRes.destroy();
-      };
-      req.on('close', cleanupUpstream);
-      res.on('close', cleanupUpstream);
+      // Prevent upstream socket leaks ONLY when client aborts before response completes
+      res.on('close', () => {
+        if (!res.writableEnded && !audioRes.destroyed) audioRes.destroy();
+      });
       audioRes.on('error', (streamErr) => {
         console.error(`[Audio Upstream Error] trackId=${trackId}:`, streamErr.message);
         if (!res.writableEnded) res.end();
@@ -539,8 +537,8 @@ const server = http.createServer(async (req, res) => {
       }
     });
 
-    req.on('close', () => {
-      if (!proxyReq.destroyed) proxyReq.destroy();
+    res.on('close', () => {
+      if (!res.writableEnded && !proxyReq.destroyed) proxyReq.destroy();
     });
 
     req.pipe(proxyReq);

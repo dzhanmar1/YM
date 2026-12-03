@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ym-pwa-v3-aura';
+const CACHE_NAME = 'ym-pwa-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

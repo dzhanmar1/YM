@@ -134,7 +134,6 @@ export function AuthModal() {
             <span className="w-5 h-5 rounded-md bg-accent text-white text-[10px] font-black flex items-center justify-center">
               YM
             </span>
-            <span className="text-xs font-semibold text-dark-on-surface-variant">YM Aura</span>
           </div>
           <div className="flex items-center">
             <button

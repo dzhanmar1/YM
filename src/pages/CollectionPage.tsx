@@ -94,7 +94,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProp
   };
 
   const handleSelectPlaylist = (playlist: Playlist) => {
-    openPlaylist(playlist.owner_name || '', playlist.kind, {
+    openPlaylist('', playlist.kind, {
       title: playlist.title,
       coverUri: playlist.cover_uri,
     });

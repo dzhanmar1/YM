@@ -169,16 +169,6 @@ export function TitleBar({
           >
             YM
           </div>
-          <span
-            style={{
-              fontSize: 13,
-              fontWeight: 700,
-              color: '#E0E2EF',
-              letterSpacing: '-0.01em',
-            }}
-          >
-            Aura
-          </span>
         </div>
 
         {/* History Back / Forward */}

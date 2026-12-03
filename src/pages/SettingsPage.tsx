@@ -443,7 +443,7 @@ export function SettingsPage() {
                 ? 'Установлена актуальная версия'
                 : updateStatus === 'error'
                 ? 'Ошибка проверки обновлений'
-                : `YM Aura v2 (${isTauri() ? 'Desktop' : 'Web / PWA'})`}
+                : `YM (${isTauri() ? 'Desktop' : 'Web / PWA'})`}
             </div>
             {updateError && (
               <p className="font-body text-label-xs text-rose-400 mt-0.5 break-words">{updateError}</p>
@@ -522,11 +522,11 @@ export function SettingsPage() {
             <span>Спецификация клиента</span>
           </div>
           <span className="px-2 py-0.5 rounded bg-dark-surface-container border border-dark-outline-variant text-accent font-mono text-[10px]">
-            YM v{appVersion} Aura v2
+            YM v{appVersion}
           </span>
         </div>
         <div>• Ядро: Rust 2021 + Tauri v2 + React 19 + Tailwind v3.4</div>
-        <div>• Дизайн-система: YM Aura v2 (Google Stitch)</div>
+        <div>• Клиент: YM Desktop &amp; Web PWA</div>
         <div>• API: yandex-music v0.7.0 + Axum Streaming Proxy</div>
         <div>• Аудио: Web Audio API / Native FLAC-MP4 + LRC Karaoke</div>
       </section>

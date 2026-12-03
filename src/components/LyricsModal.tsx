@@ -214,7 +214,7 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
             }`}
           >
             {copied ? <Check size={18} /> : <Quote size={18} className="text-accent" />}
-            <span className="font-display text-label-md tracking-wide">{copied ? 'Скопировано!' : 'Цитата'}</span>
+            <span className="font-prosto text-label-md tracking-wide">{copied ? 'Скопировано!' : 'Цитата'}</span>
           </button>
         </div>
       </footer>
