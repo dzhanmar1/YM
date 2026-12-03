@@ -504,6 +504,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.headers.authorization) upstreamHeaders['Authorization'] = req.headers.authorization;
     if (req.headers['content-type']) upstreamHeaders['Content-Type'] = req.headers['content-type'];
+    if (req.headers['content-length']) upstreamHeaders['Content-Length'] = req.headers['content-length'];
     if (req.headers.range) upstreamHeaders['Range'] = req.headers.range;
 
     const proxyReq = https.request(
@@ -512,7 +513,7 @@ const server = http.createServer(async (req, res) => {
         method: req.method,
         family: 4, // Force IPv4: Yandex antirobot flags/blocks residential IPv6 prefixes
         headers: upstreamHeaders,
-        timeout: 15000,
+        timeout: 25000,
       },
       (upstreamRes) => {
         const responseHeaders = {
@@ -529,6 +530,10 @@ const server = http.createServer(async (req, res) => {
       }
     );
 
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy(new Error('Upstream request timeout'));
+    });
+
     proxyReq.on('error', (err) => {
       console.error(`[Proxy Error] ${req.method} ${upstreamUrl}:`, err.message);
       if (!res.headersSent) {
@@ -541,7 +546,11 @@ const server = http.createServer(async (req, res) => {
       if (!res.writableEnded && !proxyReq.destroyed) proxyReq.destroy();
     });
 
-    req.pipe(proxyReq);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      proxyReq.end();
+    } else {
+      req.pipe(proxyReq);
+    }
     return;
   }
 

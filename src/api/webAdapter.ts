@@ -86,6 +86,34 @@ function getStoredUid(): string | null {
   return localStorage.getItem('ym_uid') || getCookie('ym_uid');
 }
 
+async function ensureUid(): Promise<string | null> {
+  const cached = getStoredUid();
+  if (cached) return cached;
+  if (!getToken()) return null;
+  try {
+    const data = await ymFetch('/account/status');
+    const acc = data.result?.account;
+    if (acc?.uid) {
+      const uidStr = String(acc.uid);
+      localStorage.setItem('ym_uid', uidStr);
+      setCookie('ym_uid', uidStr);
+      if (acc.login) {
+        localStorage.setItem('ym_login', acc.login);
+        setCookie('ym_login', acc.login);
+      }
+      const name = acc.fullName || acc.displayName || acc.login;
+      if (name) {
+        localStorage.setItem('ym_user_name', name);
+        setCookie('ym_user_name', name);
+      }
+      return uidStr;
+    }
+  } catch (e) {
+    console.warn('ensureUid failed:', e);
+  }
+  return null;
+}
+
 async function ymFetch<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers = new Headers(options.headers || {});
@@ -388,7 +416,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v4') {
+        if (k !== 'ym-pwa-v5') {
           await caches.delete(k);
         }
       }
@@ -545,21 +573,53 @@ export async function sendRotorFeedback(
 }
 
 export async function getLikedTracks(): Promise<TrackItem[]> {
-  const uid = getStoredUid();
-  if (!uid) return [];
+  const uid = await ensureUid();
+  if (!uid) {
+    throw new Error('Не удалось определить UID аккаунта');
+  }
 
   const data = await ymFetch(`/users/${uid}/likes/tracks`);
-  const tracksArr = data.result?.library?.tracks || [];
-  const trackIds: string[] = tracksArr.slice(0, 200).map((t: any) => String(t.id)).filter(Boolean);
+  const tracksArr = data.result?.library?.tracks || data.result?.tracks || [];
+  const trackIds: string[] = tracksArr
+    .slice(0, 200)
+    .map((t: any) => String(t?.id ?? ''))
+    .filter(Boolean);
 
-  if (trackIds.length === 0) return [];
+  if (trackIds.length === 0) {
+    // Fallback to system "Мне нравится" playlist (kind=3) if likes list returned empty
+    try {
+      const plTracks = await getPlaylistTracks(3, uid);
+      if (plTracks.length > 0) return plTracks;
+    } catch {}
+    return [];
+  }
 
   const resultTracks: TrackItem[] = [];
-  // Batch in chunks of 100
-  for (let i = 0; i < trackIds.length; i += 100) {
-    const chunk = trackIds.slice(i, i + 100);
-    const detailData = await ymFetch(`/tracks?track-ids=${chunk.join(',')}`);
-    if (Array.isArray(detailData.result)) {
+  let lastChunkErr: unknown = null;
+
+  // Fetch details in chunks of 50 (POST first, fallback to GET)
+  for (let i = 0; i < trackIds.length; i += 50) {
+    const chunk = trackIds.slice(i, i + 50);
+    const joined = chunk.join(',');
+    let detailData: any = null;
+
+    try {
+      const params = new URLSearchParams();
+      params.append('track-ids', joined);
+      detailData = await ymFetch('/tracks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+    } catch (postErr) {
+      try {
+        detailData = await ymFetch(`/tracks?track-ids=${encodeURIComponent(joined)}`);
+      } catch (getErr) {
+        lastChunkErr = getErr || postErr;
+      }
+    }
+
+    if (Array.isArray(detailData?.result)) {
       for (const t of detailData.result) {
         const parsed = parseTrack(t);
         if (parsed) resultTracks.push(parsed);
@@ -567,11 +627,24 @@ export async function getLikedTracks(): Promise<TrackItem[]> {
     }
   }
 
+  // Fallback to system "Мне нравится" playlist (kind=3) if /tracks failed for all chunks
+  if (resultTracks.length === 0) {
+    try {
+      const plTracks = await getPlaylistTracks(3, uid);
+      if (plTracks.length > 0) return plTracks;
+    } catch (plErr) {
+      lastChunkErr = plErr;
+    }
+    if (lastChunkErr) {
+      throw lastChunkErr;
+    }
+  }
+
   return resultTracks;
 }
 
 export async function likeTrack(trackId: string): Promise<void> {
-  const uid = getStoredUid();
+  const uid = await ensureUid();
   if (!uid) return;
   const params = new URLSearchParams();
   params.append('track-ids', trackId);
@@ -584,7 +657,7 @@ export async function likeTrack(trackId: string): Promise<void> {
 }
 
 export async function unlikeTrack(trackId: string): Promise<void> {
-  const uid = getStoredUid();
+  const uid = await ensureUid();
   if (!uid) return;
   const params = new URLSearchParams();
   params.append('track-ids', trackId);
@@ -717,7 +790,7 @@ export async function getLanding(): Promise<LandingData> {
 }
 
 export async function getUserPlaylists(): Promise<Playlist[]> {
-  const uid = getStoredUid();
+  const uid = await ensureUid();
   if (!uid) return [];
   const data = await ymFetch(`/users/${uid}/playlists/list`);
   const list = data.result || [];
@@ -731,7 +804,7 @@ export async function getUserPlaylists(): Promise<Playlist[]> {
 }
 
 export async function getPlaylistTracks(kind: number, owner?: string): Promise<TrackItem[]> {
-  const targetOwner = owner || getStoredUid() || '0';
+  const targetOwner = owner || (await ensureUid()) || '0';
   const data = await ymFetch(`/users/${targetOwner}/playlists/${kind}`);
   const tracksArr = data.result?.tracks || [];
   const tracks: TrackItem[] = [];
@@ -940,7 +1013,7 @@ export async function getAlbumDetails(albumId: string): Promise<AlbumDetails> {
 }
 
 export async function getLikedAlbumIds(): Promise<string[]> {
-  const uid = getStoredUid();
+  const uid = await ensureUid();
   if (!uid) return [];
   try {
     const data = await ymFetch(`/users/${uid}/likes/albums`);
@@ -955,7 +1028,7 @@ export async function getLikedAlbumIds(): Promise<string[]> {
 }
 
 export async function likeAlbum(albumId: string): Promise<void> {
-  const uid = getStoredUid();
+  const uid = await ensureUid();
   if (!uid) throw new Error('Не авторизован');
   await ymFetch(`/users/${uid}/likes/albums/add-multiple?album-ids=${encodeURIComponent(albumId)}`, {
     method: 'POST',
@@ -963,7 +1036,7 @@ export async function likeAlbum(albumId: string): Promise<void> {
 }
 
 export async function unlikeAlbum(albumId: string): Promise<void> {
-  const uid = getStoredUid();
+  const uid = await ensureUid();
   if (!uid) throw new Error('Не авторизован');
   await ymFetch(`/users/${uid}/likes/albums/remove?album-ids=${encodeURIComponent(albumId)}`, {
     method: 'POST',

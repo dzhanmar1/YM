@@ -352,7 +352,10 @@ export function App() {
           }`}
           aria-hidden={currentTab !== 'collection' || Boolean(topDetail)}
         >
-          <CollectionPage onSelectTab={handleSelectTab} />
+          <CollectionPage
+            onSelectTab={handleSelectTab}
+            isActive={currentTab === 'collection' && !topDetail}
+          />
         </div>
 
         <div

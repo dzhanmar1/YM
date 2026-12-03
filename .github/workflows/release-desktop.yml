@@ -57,7 +57,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'YM Desktop v__VERSION__'
-          releaseBody: 'Сборка YM Desktop на базе YM Aura v2 и Tauri v2.'
+          releaseBody: 'Сборка YM Desktop (Tauri v2).'
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

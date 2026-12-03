@@ -183,10 +183,9 @@ input[type="range"]:active::-webkit-slider-thumb {
   transform: scale(1.15);
 }
 
-/* Aura v2 Performance: Defer offscreen track rows layout & paint */
+/* content-visibility disabled on .track-row-cv for iOS Safari WebKit repaint compatibility inside cached tabs */
 .track-row-cv {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 60px;
+  /* intentionally empty */
 }
 
 /* SPA Cached Root Tabs */

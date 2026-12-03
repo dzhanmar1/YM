@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Play,
   Heart,
@@ -10,6 +10,7 @@ import {
   Settings,
   Clock,
   ChevronRight,
+  RefreshCw,
 } from 'lucide-react';
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
@@ -22,9 +23,10 @@ import { formatCoverUrl } from '../types';
 
 interface CollectionPageProps {
   onSelectTab?: (tab: 'landing' | 'collection' | 'search') => void;
+  isActive?: boolean;
 }
 
-export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProps) {
+export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: CollectionPageProps) {
   const isMobile = useIsMobile();
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
@@ -38,6 +40,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProp
   // Liked tracks state
   const [likedTracks, setLikedTracks] = useState<TrackItem[]>([]);
   const [loadingLiked, setLoadingLiked] = useState(true);
+  const [likedError, setLikedError] = useState<string | null>(null);
 
   // Playlists state
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -48,28 +51,50 @@ export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProp
   const likedIds = usePlayerStore((s) => s.likedIds);
   const historyCount = usePlayerStore((s) => s.history.length);
 
-  useEffect(() => {
-    loadAll();
-  }, []);
-
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     setLoadingLiked(true);
     setLoadingPlaylists(true);
+    setLikedError(null);
     try {
-      const [likedList, playlistsList] = await Promise.all([
-        api.getLikedTracks().catch(() => []),
-        api.getUserPlaylists().catch(() => []),
+      const [likedResult, playlistsResult] = await Promise.allSettled([
+        api.getLikedTracks(),
+        api.getUserPlaylists(),
       ]);
-      setLikedTracks(likedList);
-      setLikedIds(likedList.map((t) => t.id));
-      setPlaylists(playlistsList);
+
+      if (likedResult.status === 'fulfilled') {
+        const likedList = likedResult.value;
+        setLikedTracks(likedList);
+        if (likedList.length > 0 || usePlayerStore.getState().likedIds.size === 0) {
+          setLikedIds(likedList.map((t) => t.id));
+        }
+      } else {
+        console.error('Failed to load liked tracks:', likedResult.reason);
+        setLikedError('Не удалось загрузить любимые треки');
+      }
+
+      if (playlistsResult.status === 'fulfilled') {
+        setPlaylists(playlistsResult.value);
+      } else {
+        console.error('Failed to load playlists:', playlistsResult.reason);
+      }
     } catch (e) {
       console.error('Failed to load collection:', e);
+      setLikedError('Не удалось загрузить любимые треки');
     } finally {
       setLoadingLiked(false);
       setLoadingPlaylists(false);
     }
-  };
+  }, [setLikedIds]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (isActive && (likedTracks.length === 0 || likedError) && !loadingLiked) {
+      loadAll();
+    }
+  }, [isActive, likedTracks.length, likedError, loadingLiked, loadAll]);
 
   const visibleLiked = likedTracks
     .filter((t) => likedIds.size === 0 || likedIds.has(t.id))
@@ -111,6 +136,17 @@ export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProp
           <h1 className="font-display text-headline-lg text-dark-on-surface">Коллекция</h1>
 
           <div className="flex items-center gap-gutter-sm">
+            <button
+              type="button"
+              onClick={loadAll}
+              disabled={loadingLiked}
+              aria-label="Обновить коллекцию"
+              title="Обновить"
+              className="w-9 h-9 rounded-full bg-dark-surface-container-low border border-dark-outline-variant flex items-center justify-center text-dark-on-surface hover:text-accent active:scale-95 transition-transform disabled:opacity-50"
+            >
+              <RefreshCw size={15} className={loadingLiked ? 'animate-spin text-accent' : ''} />
+            </button>
+
             <button
               type="button"
               onClick={() => setSearchOpen(!searchOpen)}
@@ -240,6 +276,18 @@ export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProp
                 <Loader2 size={18} className="animate-spin text-accent" />
                 <span>Загрузка любимых треков...</span>
               </div>
+            ) : likedError && visibleLiked.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 py-10 text-center">
+                <p className="text-muted text-body-sm font-mono">{likedError}</p>
+                <button
+                  type="button"
+                  onClick={loadAll}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent text-white text-label-md font-semibold active:scale-95 transition-transform"
+                >
+                  <RefreshCw size={14} />
+                  <span>Повторить</span>
+                </button>
+              </div>
             ) : visibleLiked.length === 0 ? (
               <div className="text-center text-muted py-12 text-body-sm font-mono">
                 {filterQuery ? 'Ничего не найдено по запросу' : 'У вас пока нет любимых треков'}
@@ -367,6 +415,18 @@ export function CollectionPage({ onSelectTab: _onSelectTab }: CollectionPageProp
             <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
               <Loader2 size={24} className="animate-spin text-accent" />
               <span>ЗАГРУЗКА ЛЮБИМЫХ ТРЕКОВ...</span>
+            </div>
+          ) : likedError && visibleLiked.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
+              <p className="text-muted font-mono text-body-sm">{likedError}</p>
+              <button
+                type="button"
+                onClick={loadAll}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-white text-label-sm font-semibold active:scale-95 transition-transform"
+              >
+                <RefreshCw size={14} />
+                <span>Повторить</span>
+              </button>
             </div>
           ) : visibleLiked.length === 0 ? (
             <div className="text-center text-muted py-20 font-mono text-body-sm">
