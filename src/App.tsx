@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Loader2, WifiOff, Download, X } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
+import { Sidebar } from './components/Sidebar';
 import { PlayerBar } from './components/PlayerBar';
 import { AudioEngine } from './components/AudioEngine';
 import { RightDrawer } from './components/RightDrawer';
@@ -29,11 +30,14 @@ import { usePlayerStore } from './store/playerStore';
 import { useNavigationStore } from './store/navigationStore';
 import { useUpdaterStore } from './store/updaterStore';
 import { useIsMobile } from './hooks/useIsMobile';
+import { useDynamicAccent } from './hooks/useDynamicAccent';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useRedWatchBridge } from './hooks/useRedWatchBridge';
 
 export function App() {
   const isMobile = useIsMobile();
+  const currentTrackCover = usePlayerStore((s) => s.currentTrack?.cover_uri);
+  useDynamicAccent(currentTrackCover);
   useKeyboardShortcuts();
   useRedWatchBridge();
 
@@ -309,6 +313,13 @@ export function App() {
 
   return (
     <div className="flex flex-col h-[100dvh] w-screen overflow-hidden bg-dark-surface text-dark-on-surface relative select-none">
+      {/* Subtle Dynamic Cover Ambient Top Glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[min(900px,95vw)] h-[260px] rounded-full blur-[110px] opacity-20 transition-colors duration-700 z-0"
+        style={{ backgroundColor: 'var(--dynamic-accent)' }}
+      />
+
       {/* Invisible Audio Engine & Background State Sync */}
       <AudioEngine />
 
@@ -324,7 +335,7 @@ export function App() {
 
       {/* Offline Status Banner */}
       {isOffline && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 text-amber-200 px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 shrink-0 pt-[calc(6px+var(--sat,0px))] md:pt-1.5">
+        <div className="bg-amber-500/15 border-b border-amber-500/30 text-amber-200 px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 shrink-0 pt-[calc(6px+var(--sat,0px))] md:pt-1.5 relative z-20">
           <WifiOff size={13} />
           <span>Нет подключения к интернету — часть функций ограничена</span>
         </div>
@@ -332,7 +343,7 @@ export function App() {
 
       {/* Desktop Update Available Banner */}
       {!isMobile && isTauri() && updateStatus === 'available' && updateInfo && !bannerDismissed && (
-        <div className="bg-accent/15 border-b border-accent/35 px-4 py-1.5 text-xs flex items-center justify-between shrink-0">
+        <div className="bg-accent/15 border-b border-accent/35 px-4 py-1.5 text-xs flex items-center justify-between shrink-0 relative z-20">
           <div className="flex items-center gap-2 text-dark-on-surface">
             <Download size={14} className="text-accent" />
             <span>
@@ -359,85 +370,92 @@ export function App() {
         </div>
       )}
 
-      {/* MAIN VIEWPORT (Cached Root Tabs + Animated Stack Detail View) */}
-      <main className="flex-1 min-h-0 h-full overflow-hidden relative bg-dark-surface">
-        <div
-          className={`spa-view ${
-            currentTab === 'landing' && !topDetail
-              ? direction === 'tab'
-                ? 'nav-enter-tab'
-                : ''
-              : 'inactive'
-          }`}
-          aria-hidden={currentTab !== 'landing' || Boolean(topDetail)}
-        >
-          <LandingPage onSelectTab={handleSelectTab} />
-        </div>
-
-        <div
-          className={`spa-view ${
-            currentTab === 'collection' && !topDetail
-              ? direction === 'tab'
-                ? 'nav-enter-tab'
-                : ''
-              : 'inactive'
-          }`}
-          aria-hidden={currentTab !== 'collection' || Boolean(topDetail)}
-        >
-          <CollectionPage
-            onSelectTab={handleSelectTab}
-            isActive={currentTab === 'collection' && !topDetail}
-          />
-        </div>
-
-        <div
-          className={`spa-view ${
-            currentTab === 'search' && !topDetail
-              ? direction === 'tab'
-                ? 'nav-enter-tab'
-                : ''
-              : 'inactive'
-          }`}
-          aria-hidden={currentTab !== 'search' || Boolean(topDetail)}
-        >
-          <SearchPage query={searchQuery} onQueryChange={setSearchQuery} />
-        </div>
-
-        {/* Active Detail Route from Navigation Stack */}
-        {topDetail && (
-          <div
-            ref={detailStageRef}
-            key={transitionKey}
-            onTouchStart={handleDetailTouchStart}
-            onTouchMove={handleDetailTouchMove}
-            onTouchEnd={handleDetailTouchEnd}
-            onTouchCancel={handleDetailTouchEnd}
-            className={`absolute inset-0 z-10 bg-dark-surface overflow-y-auto no-scrollbar ${
-              direction === 'backward' ? 'nav-enter-backward' : 'nav-enter-forward'
-            }`}
-          >
-            {topDetail.type === 'playlist' && (
-              <PlaylistPage
-                uid={topDetail.uid}
-                kind={topDetail.kind}
-                title={topDetail.title}
-                coverUri={topDetail.coverUri}
-              />
-            )}
-            {topDetail.type === 'artist' && (
-              <ArtistPage artistId={topDetail.artistId} name={topDetail.name} />
-            )}
-            {topDetail.type === 'album' && (
-              <AlbumPage albumId={topDetail.albumId} title={topDetail.title} />
-            )}
-            {topDetail.type === 'history' && <HistoryPage />}
-          </div>
+      {/* WORKSPACE SHELL: Desktop Left Sidebar + Main Viewport */}
+      <div className="flex-1 min-h-0 flex overflow-hidden relative z-10">
+        {!isMobile && (
+          <Sidebar currentTab={currentTab} onSelectTab={handleSelectTab} />
         )}
-      </main>
 
-      {/* FOOTER: Mobile 2-Tier Thumb Dock vs Desktop PlayerBar */}
+        {/* MAIN VIEWPORT (Cached Root Tabs + Animated Stack Detail View) */}
+        <main className="flex-1 min-w-0 min-h-0 h-full overflow-hidden relative bg-transparent">
+          <div
+            className={`spa-view ${
+              currentTab === 'landing' && !topDetail
+                ? direction === 'tab'
+                  ? 'nav-enter-tab'
+                  : ''
+                : 'inactive'
+            }`}
+            aria-hidden={currentTab !== 'landing' || Boolean(topDetail)}
+          >
+            <LandingPage onSelectTab={handleSelectTab} />
+          </div>
+
+          <div
+            className={`spa-view ${
+              currentTab === 'collection' && !topDetail
+                ? direction === 'tab'
+                  ? 'nav-enter-tab'
+                  : ''
+                : 'inactive'
+            }`}
+            aria-hidden={currentTab !== 'collection' || Boolean(topDetail)}
+          >
+            <CollectionPage
+              onSelectTab={handleSelectTab}
+              isActive={currentTab === 'collection' && !topDetail}
+            />
+          </div>
+
+          <div
+            className={`spa-view ${
+              currentTab === 'search' && !topDetail
+                ? direction === 'tab'
+                  ? 'nav-enter-tab'
+                  : ''
+                : 'inactive'
+            }`}
+            aria-hidden={currentTab !== 'search' || Boolean(topDetail)}
+          >
+            <SearchPage query={searchQuery} onQueryChange={setSearchQuery} />
+          </div>
+
+          {/* Active Detail Route from Navigation Stack */}
+          {topDetail && (
+            <div
+              ref={detailStageRef}
+              key={transitionKey}
+              onTouchStart={handleDetailTouchStart}
+              onTouchMove={handleDetailTouchMove}
+              onTouchEnd={handleDetailTouchEnd}
+              onTouchCancel={handleDetailTouchEnd}
+              className={`absolute inset-0 z-10 bg-dark-surface overflow-y-auto no-scrollbar ${
+                direction === 'backward' ? 'nav-enter-backward' : 'nav-enter-forward'
+              }`}
+            >
+              {topDetail.type === 'playlist' && (
+                <PlaylistPage
+                  uid={topDetail.uid}
+                  kind={topDetail.kind}
+                  title={topDetail.title}
+                  coverUri={topDetail.coverUri}
+                />
+              )}
+              {topDetail.type === 'artist' && (
+                <ArtistPage artistId={topDetail.artistId} name={topDetail.name} />
+              )}
+              {topDetail.type === 'album' && (
+                <AlbumPage albumId={topDetail.albumId} title={topDetail.title} />
+              )}
+              {topDetail.type === 'history' && <HistoryPage />}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* FOOTER: Mobile 2-Tier Floating Dock vs Desktop Glass PlayerDock */}
       {isMobile ? (
-        <div className="fixed bottom-0 left-0 right-0 z-30 w-full max-w-lg mx-auto px-4 pb-[calc(14px+var(--sab,0px))] pt-2 bg-gradient-to-t from-dark-surface via-dark-surface/95 to-transparent pointer-events-none">
+        <div className="fixed bottom-0 left-0 right-0 z-30 w-full max-w-lg mx-auto px-4 pb-[calc(14px+var(--sab,0px))] pt-3 bg-gradient-to-t from-dark-surface via-dark-surface/90 to-transparent pointer-events-none">
           <div className="flex flex-col gap-gutter-sm pointer-events-auto">
             <MobileMiniPlayer />
             <BottomNav currentTab={currentTab} onSelectTab={handleSelectTab} />

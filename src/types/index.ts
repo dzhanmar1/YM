@@ -46,6 +46,7 @@ export interface ArtistDetails {
   monthly_listeners_delta?: number;
   tracks_count?: number;
   albums_count?: number;
+  derived_color?: string;
   ratings?: {
     month: number;
     week?: number;

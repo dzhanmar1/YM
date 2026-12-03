@@ -9,10 +9,12 @@ export function SettingsModal() {
   const isMobile = useIsMobile();
   const { settingsOpen, setSettingsOpen } = useWindowStore();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
 
   const { sheetRef } = useDraggableSheet({
     isOpen: settingsOpen && isMobile,
     onDismiss: () => setSettingsOpen(false),
+    backdropRef,
     scrollContainerRef,
     dragHandleSelector: '.sheet-drag-handle',
     threshold: 85,
@@ -32,14 +34,15 @@ export function SettingsModal() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
+      ref={backdropRef}
+      className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
       onClick={() => setSettingsOpen(false)}
     >
       <div
         ref={isMobile ? sheetRef : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{ willChange: isMobile ? 'transform' : 'auto' }}
-        className={`w-full sm:max-w-2xl bg-dark-surface border border-dark-outline-variant/40 shadow-2xl flex flex-col overflow-hidden text-dark-on-surface overscroll-contain ${
+        className={`w-full sm:max-w-2xl glass-surface flex flex-col overflow-hidden text-dark-on-surface overscroll-contain ${
           isMobile
             ? 'rounded-t-3xl h-[88vh] animate-sheet-up pb-[calc(18px+var(--sab,0px))]'
             : 'rounded-2xl h-[84vh] max-h-[800px]'

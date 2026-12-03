@@ -11,6 +11,7 @@ import {
   Clock,
   ChevronRight,
   RefreshCw,
+  User,
 } from 'lucide-react';
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
@@ -18,8 +19,9 @@ import { useWindowStore } from '../store/windowStore';
 import { useNavigationStore } from '../store/navigationStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { TrackItemRow } from '../components/TrackItemRow';
-import type { Playlist, TrackItem } from '../types';
+import type { Artist, Playlist, TrackItem } from '../types';
 import { formatCoverUrl } from '../types';
+import { triggerHaptic } from '../utils/haptics';
 
 interface CollectionPageProps {
   onSelectTab?: (tab: 'landing' | 'collection' | 'search') => void;
@@ -32,10 +34,10 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   const isMobile = useIsMobile();
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
+  const openArtist = useNavigationStore((s) => s.openArtist);
   const openHistory = useNavigationStore((s) => s.openHistory);
-  const [subTab, setSubTab] = useState<'liked' | 'playlists'>('liked');
+  const [subTab, setSubTab] = useState<'liked' | 'playlists' | 'artists'>('liked');
 
-  // Search filter inside collection
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
 
@@ -50,9 +52,11 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   const mobileSentinelRef = useRef<HTMLDivElement | null>(null);
   const desktopSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Playlists state
+  // Playlists & Artists state
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [loadingPlaylists, setLoadingPlaylists] = useState(true);
+  const [likedArtists, setLikedArtists] = useState<Artist[]>([]);
+  const [loadingArtists, setLoadingArtists] = useState(true);
 
   const setQueue = usePlayerStore((s) => s.setQueue);
   const setLikedIds = usePlayerStore((s) => s.setLikedIds);
@@ -62,11 +66,13 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   const loadAll = useCallback(async () => {
     setLoadingLiked(true);
     setLoadingPlaylists(true);
+    setLoadingArtists(true);
     setLikedError(null);
     try {
-      const [refsResult, playlistsResult] = await Promise.allSettled([
+      const [refsResult, playlistsResult, artistsResult] = await Promise.allSettled([
         api.getLikedTrackIds(),
         api.getUserPlaylists(),
+        api.getLikedArtists(),
       ]);
 
       if (refsResult.status === 'fulfilled') {
@@ -105,12 +111,17 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
       } else {
         console.error('Failed to load playlists:', playlistsResult.reason);
       }
+
+      if (artistsResult.status === 'fulfilled') {
+        setLikedArtists(artistsResult.value);
+      }
     } catch (e) {
       console.error('Failed to load collection:', e);
       setLikedError('Не удалось загрузить любимые треки');
     } finally {
       setLoadingLiked(false);
       setLoadingPlaylists(false);
+      setLoadingArtists(false);
     }
   }, [setLikedIds]);
 
@@ -149,7 +160,6 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   const hasMoreLiked = loadedOffset < allLikedIds.length;
   const totalLikedCounter = allLikedIds.length > 0 ? allLikedIds.length : likedTracks.length;
 
-  // Auto-load next 100 liked tracks when scrolling near bottom
   useEffect(() => {
     if (!hasMoreLiked || loadingLiked || loadingMoreLiked) return;
     const target = isMobile ? mobileSentinelRef.current : desktopSentinelRef.current;
@@ -185,11 +195,13 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
 
   const handleShuffleLiked = () => {
     if (visibleLiked.length === 0) return;
+    triggerHaptic('light');
     const shuffled = [...visibleLiked].sort(() => Math.random() - 0.5);
     setQueue(shuffled, 0, 'Любимые');
   };
 
   const handleSelectPlaylist = (playlist: Playlist) => {
+    triggerHaptic('tap');
     openPlaylist('', playlist.kind, {
       title: playlist.title,
       coverUri: playlist.cover_uri,
@@ -197,35 +209,40 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   };
 
   // ==========================================
-  // MOBILE VIEW: 04-collection-media.html
+  // MOBILE VIEW
   // ==========================================
   if (isMobile) {
     return (
-      <div className="h-full w-full flex flex-col relative pb-44 bg-dark-surface text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar">
-        {/* Clean Top Bar */}
-        <header className="sticky top-0 z-20 bg-dark-surface/95 backdrop-blur-md px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-md border-b border-dark-outline-variant/30 shrink-0">
-          <h1 className="font-display text-headline-lg text-dark-on-surface">Коллекция</h1>
+      <div className="h-full w-full flex flex-col relative pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar">
+        <header className="sticky top-0 z-20 bg-[#10131C]/82 backdrop-blur-xl px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-md border-b border-white/[0.06] shrink-0">
+          <h1 className="font-display text-headline-lg text-white">Коллекция</h1>
 
           <div className="flex items-center gap-gutter-sm">
             <button
               type="button"
-              onClick={loadAll}
+              onClick={() => {
+                triggerHaptic('selection');
+                loadAll();
+              }}
               disabled={loadingLiked}
               aria-label="Обновить коллекцию"
               title="Обновить"
-              className="w-9 h-9 rounded-full bg-dark-surface-container-low border border-dark-outline-variant flex items-center justify-center text-dark-on-surface hover:text-accent active:scale-95 transition-transform disabled:opacity-50"
+              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/[0.09] flex items-center justify-center text-dark-on-surface hover:text-accent spring-press disabled:opacity-50"
             >
               <RefreshCw size={15} className={loadingLiked ? 'animate-spin text-accent' : ''} />
             </button>
 
             <button
               type="button"
-              onClick={() => setSearchOpen(!searchOpen)}
+              onClick={() => {
+                triggerHaptic('selection');
+                setSearchOpen(!searchOpen);
+              }}
               aria-label="Поиск по коллекции"
-              className={`w-9 h-9 rounded-full border border-dark-outline-variant flex items-center justify-center transition-colors ${
+              className={`w-9 h-9 rounded-full border flex items-center justify-center spring-press ${
                 searchOpen
                   ? 'bg-accent/15 text-accent border-accent'
-                  : 'bg-dark-surface-container-low text-dark-on-surface'
+                  : 'bg-white/[0.05] border-white/[0.09] text-dark-on-surface'
               }`}
             >
               <Search size={16} />
@@ -233,19 +250,21 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
 
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => {
+                triggerHaptic('selection');
+                setSettingsOpen(true);
+              }}
               aria-label="Настройки приложения"
               title="Настройки"
-              className="w-9 h-9 rounded-full bg-dark-surface-container-low border border-dark-outline-variant flex items-center justify-center text-dark-on-surface hover:text-accent active:scale-95 transition-transform"
+              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/[0.09] flex items-center justify-center text-dark-on-surface hover:text-accent spring-press"
             >
               <Settings size={16} />
             </button>
           </div>
         </header>
 
-        {/* Live Filter Bar (if toggled open) */}
         {searchOpen && (
-          <div className="px-page-margin py-gutter-sm bg-dark-surface-container-low border-b border-dark-outline-variant flex items-center gap-gutter-sm">
+          <div className="px-page-margin py-gutter-sm bg-white/[0.04] border-b border-white/[0.08] flex items-center gap-gutter-sm">
             <Search size={14} className="text-muted" />
             <input
               type="text"
@@ -253,22 +272,21 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               placeholder="Поиск по любимым и плейлистам..."
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
-              className="bg-transparent border-none text-[16px] text-dark-on-surface placeholder:text-muted focus:outline-none flex-1"
+              className="bg-transparent border-none text-[16px] text-white placeholder:text-muted focus:outline-none flex-1"
             />
             {filterQuery && (
-              <button type="button" onClick={() => setFilterQuery('')} className="text-muted hover:text-dark-on-surface">
+              <button type="button" onClick={() => setFilterQuery('')} className="text-muted hover:text-white">
                 <X size={14} />
               </button>
             )}
           </div>
         )}
 
-        {/* Main Library Content */}
-        <main className="flex-1 flex flex-col gap-gutter-xl px-page-margin pt-gutter-md">
-          {/* 1. Visual Playlist Shelf (No hidden tabs!) */}
+        <main className="flex-1 flex flex-col gap-7 px-page-margin pt-4">
+          {/* 1. Playlists Shelf */}
           <section className="flex flex-col gap-gutter-md" aria-labelledby="playlists-shelf-title">
             <div className="flex items-baseline justify-between">
-              <h2 id="playlists-shelf-title" className="font-headline text-title-lg text-dark-on-surface">
+              <h2 id="playlists-shelf-title" className="font-headline text-title-lg text-white">
                 Плейлисты
               </h2>
               <span className="font-mono text-label-md text-muted tabular-nums">
@@ -285,14 +303,14 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               <div className="text-muted text-body-sm py-3">Плейлистов не найдено</div>
             ) : (
               <div className="w-full overflow-x-auto no-scrollbar py-1">
-                <div className="inline-flex items-stretch gap-gutter-md px-1">
+                <div className="inline-flex items-stretch gap-3 px-0.5">
                   {visiblePlaylists.map((pl) => (
                     <article
                       key={pl.kind}
                       onClick={() => handleSelectPlaylist(pl)}
-                      className="w-32 shrink-0 rounded-xl bg-dark-surface-container-low p-gutter-sm flex flex-col gap-gutter-sm border border-dark-outline-variant cursor-pointer active:scale-95 transition-transform"
+                      className="ym-card w-32 shrink-0 rounded-2xl p-2 flex flex-col gap-2 cursor-pointer"
                     >
-                      <div className="w-full aspect-square rounded-lg overflow-hidden bg-dark-surface-container shadow-sm">
+                      <div className="w-full aspect-square rounded-xl overflow-hidden bg-dark-surface-container shadow-sm">
                         {pl.cover_uri ? (
                           <img
                             src={formatCoverUrl(pl.cover_uri, '200x200')}
@@ -306,7 +324,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                         )}
                       </div>
                       <div className="flex flex-col min-w-0">
-                        <span className="font-title text-label-lg text-dark-on-surface truncate">
+                        <span className="font-title text-label-lg text-white truncate">
                           {pl.title}
                         </span>
                         <span className="font-mono text-label-sm text-muted tabular-nums">
@@ -320,11 +338,55 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
             )}
           </section>
 
+          {/* 1b. Liked Artists Horizontal Strip */}
+          {likedArtists.length > 0 && (
+            <section className="flex flex-col gap-gutter-md" aria-labelledby="liked-artists-mobile">
+              <div className="flex items-baseline justify-between">
+                <h2 id="liked-artists-mobile" className="font-headline text-title-lg text-white">
+                  Любимые артисты
+                </h2>
+                <span className="font-mono text-label-md text-muted tabular-nums">
+                  {likedArtists.length}
+                </span>
+              </div>
+              <div className="w-full overflow-x-auto no-scrollbar py-1">
+                <div className="inline-flex items-stretch gap-3 px-0.5">
+                  {likedArtists.map((art) => (
+                    <button
+                      key={art.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        openArtist(art.id, art.name);
+                      }}
+                      className="w-24 shrink-0 flex flex-col items-center gap-2 text-center spring-press"
+                    >
+                      <div className="w-20 h-20 rounded-full overflow-hidden bg-dark-surface-container border border-white/10 shadow-md flex items-center justify-center">
+                        {art.cover_uri ? (
+                          <img
+                            src={formatCoverUrl(art.cover_uri, '200x200')}
+                            alt={art.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <User size={24} className="text-muted" />
+                        )}
+                      </div>
+                      <span className="text-xs font-medium text-white truncate w-full">
+                        {art.name}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* 2. Liked Tracks + Instant Shuffle */}
           <section className="flex flex-col gap-gutter-md" aria-labelledby="liked-tracks-title">
             <div className="flex items-center justify-between gap-gutter-md">
               <div className="flex items-baseline gap-gutter-sm">
-                <h2 id="liked-tracks-title" className="font-headline text-title-lg text-dark-on-surface">
+                <h2 id="liked-tracks-title" className="font-headline text-title-lg text-white">
                   Любимые
                 </h2>
                 <span className="font-mono text-label-md text-muted tabular-nums">
@@ -335,9 +397,9 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               <button
                 type="button"
                 onClick={handleShuffleLiked}
-                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-dark-on-surface text-dark-surface active:scale-95 transition-transform duration-state-change shadow-sm"
+                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-white text-[#10131C] font-semibold spring-press shadow-sm"
               >
-                <Shuffle size={16} />
+                <Shuffle size={15} />
                 <span className="font-label text-label-md">Перемешать</span>
               </button>
             </div>
@@ -353,7 +415,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                 <button
                   type="button"
                   onClick={loadAll}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent text-white text-label-md font-semibold active:scale-95 transition-transform"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent text-white text-label-md font-semibold spring-press"
                 >
                   <RefreshCw size={14} />
                   <span>Повторить</span>
@@ -381,7 +443,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                       type="button"
                       onClick={loadMoreLiked}
                       disabled={loadingMoreLiked}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-dark-surface-container-low border border-dark-outline-variant text-xs font-semibold text-dark-on-surface active:scale-95 transition-transform disabled:opacity-60"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.06] border border-white/[0.1] text-xs font-semibold text-white spring-press disabled:opacity-60"
                     >
                       {loadingMoreLiked && <Loader2 size={14} className="animate-spin text-accent" />}
                       <span>
@@ -400,21 +462,24 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
           <section className="pb-4">
             <button
               type="button"
-              onClick={openHistory}
-              className="w-full flex items-center justify-between p-3.5 rounded-2xl bg-dark-surface-container border border-dark-outline-variant/80 active:scale-[0.99] transition-transform"
+              onClick={() => {
+                triggerHaptic('selection');
+                openHistory();
+              }}
+              className="w-full flex items-center justify-between p-3.5 rounded-2xl glass-surface spring-press"
             >
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-accent/15 text-accent flex items-center justify-center">
                   <Clock size={18} />
                 </div>
                 <div className="text-left">
-                  <div className="text-sm font-semibold text-dark-on-surface">История прослушивания</div>
-                  <div className="text-xs text-dark-on-surface-variant font-mono">
+                  <div className="text-sm font-semibold text-white">История прослушивания</div>
+                  <div className="text-xs text-muted font-mono">
                     {historyCount} недавних треков
                   </div>
                 </div>
               </div>
-              <ChevronRight size={18} className="text-dark-on-surface-variant" />
+              <ChevronRight size={18} className="text-muted" />
             </button>
           </section>
         </main>
@@ -423,81 +488,87 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   }
 
   // ==========================================
-  // DESKTOP VIEW
+  // DESKTOP VIEW (Adaptive Container + Artists Tab)
   // ==========================================
   return (
-    <div className="h-full flex flex-col overflow-hidden bg-dark-surface text-dark-on-surface">
-      {/* Top Header / Switcher */}
-      <div className="p-6 border-b border-dark-outline-variant flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-4">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-dark-on-surface">
-            Моя коллекция
-          </h1>
+    <div className="h-full overflow-y-auto no-scrollbar px-6 lg:px-10 py-6 pb-28 text-dark-on-surface">
+      <div className="ym-page-container flex flex-col gap-6">
+        {/* Top Header & Sub-Tab Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
+          <div className="flex flex-wrap items-center gap-4">
+            <h1 className="font-display text-2xl font-extrabold tracking-tight text-white">
+              Моя коллекция
+            </h1>
 
-          <div className="flex items-center bg-dark-surface-container-low border border-dark-outline-variant rounded-lg p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => setSubTab('liked')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-label-sm font-semibold transition-colors ${
-                subTab === 'liked'
-                  ? 'bg-dark-on-surface text-dark-surface'
-                  : 'text-muted hover:text-dark-on-surface'
-              }`}
-            >
-              <Heart size={14} fill={subTab === 'liked' ? 'currentColor' : 'none'} />
-              <span>Любимые треки</span>
-              <span className="opacity-70 font-mono">({filterQuery ? visibleLiked.length : totalLikedCounter})</span>
-            </button>
+            <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-xl p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => setSubTab('liked')}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold spring-press cursor-pointer ${
+                  subTab === 'liked'
+                    ? 'bg-white text-[#10131C]'
+                    : 'text-muted hover:text-white'
+                }`}
+              >
+                <Heart size={13} fill={subTab === 'liked' ? 'currentColor' : 'none'} />
+                <span>Любимые</span>
+                <span className="opacity-70 font-mono">({filterQuery ? visibleLiked.length : totalLikedCounter})</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setSubTab('playlists')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-label-sm font-semibold transition-colors ${
-                subTab === 'playlists'
-                  ? 'bg-dark-on-surface text-dark-surface'
-                  : 'text-muted hover:text-dark-on-surface'
-              }`}
-            >
-              <span>Плейлисты</span>
-              <span className="opacity-70 font-mono">({playlists.length})</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('playlists')}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold spring-press cursor-pointer ${
+                  subTab === 'playlists'
+                    ? 'bg-white text-[#10131C]'
+                    : 'text-muted hover:text-white'
+                }`}
+              >
+                <Disc size={13} />
+                <span>Плейлисты</span>
+                <span className="opacity-70 font-mono">({playlists.length})</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={openHistory}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-label-sm font-semibold text-muted hover:text-dark-on-surface transition-colors"
-            >
-              <Clock size={14} />
-              <span>История</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('artists')}
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold spring-press cursor-pointer ${
+                  subTab === 'artists'
+                    ? 'bg-white text-[#10131C]'
+                    : 'text-muted hover:text-white'
+                }`}
+              >
+                <User size={13} />
+                <span>Артисты</span>
+                <span className="opacity-70 font-mono">({likedArtists.length})</span>
+              </button>
+            </div>
           </div>
+
+          {subTab === 'liked' && visibleLiked.length > 0 && (
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleShuffleLiked}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.09] text-xs font-semibold text-white spring-press cursor-pointer"
+              >
+                <Shuffle size={14} />
+                <span>Перемешать</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQueue(visibleLiked, 0, 'Любимые')}
+                className="flex items-center gap-2 px-5 py-2 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold shadow-lg shadow-accent/25 spring-press cursor-pointer"
+              >
+                <Play size={14} fill="currentColor" />
+                <span>Слушать всё</span>
+              </button>
+            </div>
+          )}
         </div>
 
-        {subTab === 'liked' && visibleLiked.length > 0 && (
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={handleShuffleLiked}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-dark-surface-container-low border border-dark-outline-variant text-label-sm font-semibold text-dark-on-surface hover:bg-dark-surface-container transition-colors"
-            >
-              <Shuffle size={15} />
-              <span>Перемешать</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setQueue(visibleLiked, 0, 'Любимые')}
-              className="flex items-center gap-2 px-5 py-2 rounded-lg bg-accent text-white text-label-sm font-semibold shadow-md active:scale-95 transition-transform"
-            >
-              <Play size={15} fill="currentColor" />
-              <span>Слушать всё</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Main View Area */}
-      <div className="flex-1 overflow-y-auto no-scrollbar p-6 pb-28">
+        {/* Main Content Area */}
         {subTab === 'liked' ? (
           loadingLiked ? (
             <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
@@ -510,7 +581,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               <button
                 type="button"
                 onClick={loadAll}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-white text-label-sm font-semibold active:scale-95 transition-transform"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-accent text-white text-label-sm font-semibold spring-press"
               >
                 <RefreshCw size={14} />
                 <span>Повторить</span>
@@ -521,7 +592,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               У вас пока нет любимых треков.
             </div>
           ) : (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-0.5">
               {visibleLiked.map((track, idx) => (
                 <TrackItemRow
                   key={`${track.id}-${idx}`}
@@ -537,7 +608,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
                     type="button"
                     onClick={loadMoreLiked}
                     disabled={loadingMoreLiked}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-dark-surface-container-low border border-dark-outline-variant hover:border-accent/50 text-xs font-semibold text-dark-on-surface cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/[0.06] border border-white/[0.1] hover:border-accent/50 text-xs font-semibold text-white spring-press cursor-pointer disabled:opacity-60"
                   >
                     {loadingMoreLiked && <Loader2 size={14} className="animate-spin text-accent" />}
                     <span>
@@ -550,43 +621,83 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               )}
             </div>
           )
-        ) : loadingPlaylists ? (
+        ) : subTab === 'playlists' ? (
+          loadingPlaylists ? (
+            <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
+              <Loader2 size={24} className="animate-spin text-accent" />
+              <span>ЗАГРУЗКА ПЛЕЙЛИСТОВ...</span>
+            </div>
+          ) : playlists.length === 0 ? (
+            <div className="text-center text-muted py-20 font-mono text-body-sm">
+              Плейлистов пока нет.
+            </div>
+          ) : (
+            <div className="ym-grid-cards">
+              {playlists.map((pl) => (
+                <div
+                  key={pl.kind}
+                  onClick={() => handleSelectPlaylist(pl)}
+                  className="ym-card p-3.5 rounded-2xl cursor-pointer group"
+                >
+                  <div className="w-full aspect-square rounded-xl overflow-hidden bg-dark-surface-container mb-3 relative shadow-md">
+                    {pl.cover_uri ? (
+                      <img
+                        src={formatCoverUrl(pl.cover_uri, '400x400')}
+                        alt={pl.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-muted">
+                        <Disc size={36} />
+                      </div>
+                    )}
+                  </div>
+                  <h3 className="font-headline text-[15px] font-bold text-white truncate">
+                    {pl.title}
+                  </h3>
+                  <p className="font-mono text-[11.5px] text-muted mt-0.5 tabular-nums">
+                    {pl.track_count || 0} треков
+                  </p>
+                </div>
+              ))}
+            </div>
+          )
+        ) : loadingArtists ? (
           <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
             <Loader2 size={24} className="animate-spin text-accent" />
-            <span>ЗАГРУЗКА ПЛЕЙЛИСТОВ...</span>
+            <span>ЗАГРУЗКА АРТИСТОВ...</span>
           </div>
-        ) : playlists.length === 0 ? (
+        ) : likedArtists.length === 0 ? (
           <div className="text-center text-muted py-20 font-mono text-body-sm">
-            Плейлистов пока нет.
+            Пока нет любимых исполнителей. Ставьте лайк артистам на их странице или в поиске.
           </div>
         ) : (
-          <div className="grid grid-cols-4 gap-4">
-            {playlists.map((pl) => (
-              <div
-                key={pl.kind}
-                onClick={() => handleSelectPlaylist(pl)}
-                className="p-3.5 rounded-xl bg-dark-surface-container-low border border-dark-outline-variant hover:bg-dark-surface-container cursor-pointer transition-all group"
+          <div className="ym-grid-cards-sm">
+            {likedArtists.map((art) => (
+              <button
+                key={art.id}
+                type="button"
+                onClick={() => openArtist(art.id, art.name)}
+                className="ym-card p-4 rounded-2xl flex flex-col items-center text-center cursor-pointer group"
               >
-                <div className="w-full aspect-square rounded-lg overflow-hidden bg-dark-surface-container mb-3 relative shadow-md">
-                  {pl.cover_uri ? (
+                <div className="w-24 h-24 rounded-full overflow-hidden bg-dark-surface-container mb-3 border border-white/10 shadow-md flex items-center justify-center">
+                  {art.cover_uri ? (
                     <img
-                      src={formatCoverUrl(pl.cover_uri, '400x400')}
-                      alt={pl.title}
+                      src={formatCoverUrl(art.cover_uri, '200x200')}
+                      alt={art.name}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center text-muted">
-                      <Disc size={36} />
-                    </div>
+                    <User size={30} className="text-muted" />
                   )}
                 </div>
-                <h3 className="font-headline text-title-md text-dark-on-surface truncate">
-                  {pl.title}
-                </h3>
-                <p className="font-mono text-label-sm text-muted mt-1">
-                  {pl.track_count || 0} треков
-                </p>
-              </div>
+                <div className="text-sm font-bold text-white truncate w-full">{art.name}</div>
+                {art.genres?.length > 0 && (
+                  <div className="text-xs text-muted truncate w-full mt-0.5 capitalize">
+                    {art.genres.slice(0, 2).join(' · ')}
+                  </div>
+                )}
+              </button>
             ))}
           </div>
         )}

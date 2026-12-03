@@ -1,6 +1,6 @@
 [package]
 name = "ym-desktop-core"
-version = "0.2.2"
+version = "0.3.0"
 description = "YM Desktop — Minimalist Yandex Music Desktop Client"
 authors = ["dzhan"]
 edition = "2021"

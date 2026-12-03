@@ -5,6 +5,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
 import { EqualizerPreset } from '../types';
 import { audioVisualizer } from '../utils/audioVisualizer';
+import { triggerHaptic } from '../utils/haptics';
 
 const PRESET_LABELS: Record<EqualizerPreset, string> = {
   flat: 'Обычный',
@@ -33,9 +34,11 @@ export const EqualizerModal: React.FC = () => {
     reset,
   } = useEqualizerStore();
 
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const { sheetRef } = useDraggableSheet({
     isOpen: modalOpen && isMobile,
     onDismiss: () => setModalOpen(false),
+    backdropRef,
     threshold: 80,
     dragHandleSelector: '.sheet-drag-handle',
   });
@@ -142,14 +145,15 @@ export const EqualizerModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
+      ref={backdropRef}
+      className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
       onClick={() => setModalOpen(false)}
     >
       <div
         ref={isMobile ? sheetRef : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{ willChange: isMobile ? 'transform' : 'auto' }}
-        className={`w-full sm:max-w-2xl bg-dark-surface border border-dark-outline-variant/40 shadow-2xl flex flex-col gap-4 overflow-hidden text-dark-on-surface overscroll-contain ${
+        className={`w-full sm:max-w-2xl glass-surface flex flex-col gap-4 overflow-hidden text-dark-on-surface overscroll-contain ${
           isMobile
             ? 'rounded-t-3xl max-h-[92vh] animate-sheet-up pb-[calc(18px+var(--sab,0px))] px-5 pt-3'
             : 'rounded-2xl max-h-[90vh] p-6'

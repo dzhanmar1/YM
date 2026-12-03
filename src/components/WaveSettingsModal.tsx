@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { triggerHaptic } from '../utils/haptics';
 import {
   X,
   RotateCcw,
@@ -63,9 +64,11 @@ export const WaveSettingsModal: React.FC = () => {
   const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const { sheetRef } = useDraggableSheet({
     isOpen: waveSettingsOpen && isMobile,
     onDismiss: () => setWaveSettingsOpen(false),
+    backdropRef,
     threshold: 85,
   });
 
@@ -141,14 +144,15 @@ export const WaveSettingsModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
+      ref={backdropRef}
+      className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-fade-in"
       onClick={() => setWaveSettingsOpen(false)}
     >
       <div
         ref={isMobile ? sheetRef : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{ willChange: isMobile ? 'transform' : 'auto' }}
-        className={`w-full sm:max-w-lg bg-dark-surface border border-dark-outline-variant/40 shadow-2xl flex flex-col gap-5 overflow-y-auto no-scrollbar text-dark-on-surface overscroll-contain ${
+        className={`w-full sm:max-w-lg glass-surface flex flex-col gap-5 overflow-y-auto no-scrollbar text-dark-on-surface overscroll-contain ${
           isMobile
             ? 'rounded-t-3xl max-h-[90vh] animate-sheet-up pb-[calc(18px+var(--sab,0px))] px-5 pt-3'
             : 'rounded-2xl max-h-[88vh] p-6'

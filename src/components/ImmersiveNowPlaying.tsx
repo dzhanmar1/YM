@@ -81,7 +81,14 @@ export function ImmersiveNowPlaying() {
   const [mobileTab, setMobileTab] = useState<'player' | 'lyrics' | 'queue'>('player');
   const [desktopRightTab, setDesktopRightTab] = useState<'lyrics' | 'queue'>('lyrics');
   const [audioDevice, setAudioDevice] = useState<string | null>(null);
+  const [heartPop, setHeartPop] = useState(false);
   const canUseAirPlay = supportsAirPlay();
+
+  useEffect(() => {
+    if (!isOpen) {
+      setMobileTab('player');
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || !isTauri()) return;
@@ -180,6 +187,7 @@ export function ImmersiveNowPlaying() {
 
   // Mobile Player Drag-to-Dismiss Gesture
   const mobilePlayerRef = useRef<HTMLDivElement | null>(null);
+  const mobileBackdropRef = useRef<HTMLDivElement | null>(null);
   const dismissGesture = useRef({
     startY: 0,
     startX: 0,
@@ -207,6 +215,9 @@ export function ImmersiveNowPlaying() {
     if (mobilePlayerRef.current) {
       mobilePlayerRef.current.style.transition = 'none';
       mobilePlayerRef.current.style.willChange = 'transform, border-radius';
+    }
+    if (mobileBackdropRef.current) {
+      mobileBackdropRef.current.style.transition = 'none';
     }
   };
 
@@ -239,7 +250,6 @@ export function ImmersiveNowPlaying() {
 
     let visualY = dy;
     if (dy < 0) {
-      // Rubber-band when pulling up
       visualY = -Math.pow(Math.abs(dy), 0.65) * 2;
     }
 
@@ -254,11 +264,15 @@ export function ImmersiveNowPlaying() {
 
     if (state.rafId) cancelAnimationFrame(state.rafId);
     state.rafId = requestAnimationFrame(() => {
+      const progress = Math.max(0, 1 - Math.max(0, visualY) / (window.innerHeight * 0.72 || 560));
       if (mobilePlayerRef.current) {
-        const scale = Math.max(0.9, 1 - (Math.max(0, visualY) / 800) * 0.1);
-        const radius = Math.min(32, (Math.max(0, visualY) / 100) * 32);
-        mobilePlayerRef.current.style.transform = `translate3d(0, ${Math.max(-25, visualY)}px, 0) scale(${scale})`;
+        const scale = Math.max(0.92, 1 - (Math.max(0, visualY) / 900) * 0.08);
+        const radius = Math.min(28, (Math.max(0, visualY) / 90) * 28);
+        mobilePlayerRef.current.style.transform = `translate3d(0, ${Math.max(-22, visualY)}px, 0) scale(${scale})`;
         mobilePlayerRef.current.style.borderRadius = `${radius}px`;
+      }
+      if (mobileBackdropRef.current) {
+        mobileBackdropRef.current.style.opacity = `${progress}`;
       }
     });
   };
@@ -284,18 +298,28 @@ export function ImmersiveNowPlaying() {
     if (reachedThreshold || isQuickFlickDown) {
       triggerHaptic('medium');
       if (mobilePlayerRef.current) {
-        mobilePlayerRef.current.style.transition = 'transform 0.22s cubic-bezier(0.32, 0, 0.67, 0), opacity 0.2s';
-        mobilePlayerRef.current.style.transform = 'translate3d(0, 100%, 0) scale(0.9)';
-        mobilePlayerRef.current.style.opacity = '0';
+        mobilePlayerRef.current.style.transition =
+          'transform 0.25s cubic-bezier(0.32, 0, 0.67, 0), border-radius 0.2s ease';
+        mobilePlayerRef.current.style.transform = 'translate3d(0, 100%, 0) scale(0.92)';
+        mobilePlayerRef.current.style.borderRadius = '28px';
+      }
+      if (mobileBackdropRef.current) {
+        mobileBackdropRef.current.style.transition = 'opacity 0.22s ease-out';
+        mobileBackdropRef.current.style.opacity = '0';
       }
       setTimeout(() => {
         setNowPlayingOpen(false);
-      }, 200);
+      }, 220);
     } else {
       if (mobilePlayerRef.current) {
-        mobilePlayerRef.current.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.24s';
+        mobilePlayerRef.current.style.transition =
+          'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.24s';
         mobilePlayerRef.current.style.transform = 'translate3d(0, 0, 0) scale(1)';
         mobilePlayerRef.current.style.borderRadius = '0px';
+      }
+      if (mobileBackdropRef.current) {
+        mobileBackdropRef.current.style.transition = 'opacity 0.24s ease-out';
+        mobileBackdropRef.current.style.opacity = '1';
       }
     }
   };
@@ -454,51 +478,52 @@ export function ImmersiveNowPlaying() {
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: '#10131C',
         zIndex: 90,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
         height: '100%',
         width: '100%',
-        animation: 'slideUpNowPlaying 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
       }}
     >
-      {/* Dynamic Ambient Background Visualizer */}
-      <AmbientBackgroundVisualizer coverUrl={coverUrl} accentColor="#FF3B5C" opacity={0.65} />
-
-      {/* MOBILE NOW PLAYING: YM Aura v2 Immersive Player & Lyrics */}
       {isMobile ? (
-        mobileTab === 'lyrics' ? (
-          <LyricsModal onBackToPlayer={() => setMobileTab('player')} />
-        ) : mobileTab === 'queue' ? (
-          <MobileQueueModal onBackToPlayer={() => setMobileTab('player')} />
-        ) : (
+        <div className="relative h-full w-full overflow-hidden">
+          {/* Transparent real-time backdrop — reveals underlying Home/Collection seamlessly on swipe down */}
+          <div
+            ref={mobileBackdropRef}
+            className="absolute inset-0 bg-black/75 pointer-events-none animate-fade-in"
+          />
+
+          {/* Mobile Player Sheet (Ambient background lives INSIDE the moving surface!) */}
           <div
             ref={mobilePlayerRef}
-            className="h-full w-full max-w-lg mx-auto flex flex-col justify-between relative overflow-hidden px-page-margin pt-[calc(10px+var(--sat,0px))] pb-[calc(18px+var(--sab,0px))] select-none touch-pan-y"
+            className="relative h-full w-full max-w-lg mx-auto flex flex-col justify-between overflow-hidden bg-[#0D1018] px-page-margin pt-[calc(10px+var(--sat,0px))] pb-[calc(18px+var(--sab,0px))] select-none touch-pan-y animate-sheet-up shadow-2xl"
+            style={{ willChange: 'transform, border-radius' }}
             onTouchStart={handleMobileTouchStart}
             onTouchMove={handleMobileTouchMove}
             onTouchEnd={handleMobileTouchEnd}
             onTouchCancel={handleMobileTouchEnd}
           >
-            {/* Ambient Cover Glow */}
-            <div className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-96 h-96 rounded-full bg-accent opacity-15 blur-3xl" />
+            {/* Dynamic Ambient Background Visualizer strictly inside Player */}
+            <AmbientBackgroundVisualizer coverUrl={coverUrl} accentColor="#FF3B5C" opacity={0.62} />
 
             {/* Minimal Top: Swipe-down Handle + Real Playback Source & Stream Codec Pill */}
             <header className="relative z-10 flex flex-col items-center gap-gutter-md shrink-0">
               <button
                 type="button"
-                onClick={() => setNowPlayingOpen(false)}
-                aria-label="Свернуть плеер свайпом"
-                className="py-gutter-xs px-gutter-xl focus:outline-none"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setNowPlayingOpen(false);
+                }}
+                aria-label="Свернуть плеер"
+                className="py-gutter-xs px-gutter-xl focus:outline-none spring-press"
               >
-                <span className="block w-10 h-1 rounded-full bg-dark-outline-variant hover:bg-muted transition-colors" />
+                <span className="block w-10 h-1 rounded-full bg-white/25 hover:bg-white/45 transition-colors" />
               </button>
 
               <div className="w-full flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-dark-surface-container-low border border-dark-outline-variant min-w-0 max-w-[55%]">
-                  <Radio size={13} className="text-accent shrink-0" />
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] min-w-0 max-w-[55%]">
+                  <Radio size={13} className="shrink-0" style={{ color: 'var(--dynamic-accent)' }} />
                   <span className="font-label text-label-sm text-dark-on-surface truncate">
                     {playbackSource || (waveMode ? 'Моя волна' : 'YM')}
                   </span>
@@ -508,10 +533,13 @@ export function ImmersiveNowPlaying() {
                   {canUseAirPlay && (
                     <button
                       type="button"
-                      onClick={triggerAirPlayPicker}
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        triggerAirPlayPicker();
+                      }}
                       aria-label="Выбор устройства AirPlay"
                       title="Выбор устройства вывода (AirPlay)"
-                      className="w-8 h-8 rounded-full bg-dark-surface-container-low border border-dark-outline-variant flex items-center justify-center text-dark-on-surface hover:text-accent transition-colors"
+                      className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/[0.1] flex items-center justify-center text-dark-on-surface hover:text-accent spring-press"
                     >
                       <Airplay size={14} />
                     </button>
@@ -520,7 +548,7 @@ export function ImmersiveNowPlaying() {
                     className={`font-mono text-[11px] px-2.5 py-1 rounded-full border ${
                       isLossless
                         ? 'text-accent bg-accent/15 border-accent/40 font-semibold'
-                        : 'text-muted bg-dark-surface-container-low border-dark-outline-variant'
+                        : 'text-muted bg-white/[0.06] border-white/[0.1]'
                     }`}
                   >
                     {qualityBadgeLabel}
@@ -537,8 +565,12 @@ export function ImmersiveNowPlaying() {
                 onTouchMove={handleCoverTouchMove}
                 onTouchEnd={handleCoverTouchEnd}
                 onTouchCancel={handleCoverTouchEnd}
-                className="w-full aspect-square max-w-[340px] mx-auto rounded-xl overflow-hidden bg-dark-surface-container shadow-2xl border border-dark-outline-variant select-none"
-                style={{ willChange: 'transform, opacity' }}
+                className="w-full aspect-square max-w-[332px] mx-auto rounded-2xl overflow-hidden bg-dark-surface-container border border-white/10 select-none"
+                style={{
+                  willChange: 'transform, opacity',
+                  boxShadow:
+                    '0 22px 48px -12px rgba(0,0,0,0.8), 0 12px 32px -14px rgba(var(--dynamic-accent-rgb), 0.35)',
+                }}
                 aria-label="Обложка трека (свайп влево/вправо для переключения трека)"
               >
                 {coverUrl ? (
@@ -557,10 +589,10 @@ export function ImmersiveNowPlaying() {
               {/* Track Title & Clickable Artist + Heart */}
               <div className="flex items-center justify-between gap-gutter-md">
                 <div className="flex flex-col gap-gutter-xs min-w-0">
-                  <h1 className="font-display text-headline-lg text-dark-on-surface truncate">
+                  <h1 className="font-display text-headline-lg text-white truncate">
                     {currentTrack?.title || 'Нет трека'}
                   </h1>
-                  <div className="font-body text-title-md text-muted truncate">
+                  <div className="font-body text-title-md text-white/70 truncate">
                     {currentTrack ? (
                       <ArtistLinks
                         artists={currentTrack.artists}
@@ -576,32 +608,42 @@ export function ImmersiveNowPlaying() {
                 {currentTrack && (
                   <button
                     type="button"
-                    onClick={() => toggleLike(currentTrack)}
+                    onClick={() => {
+                      triggerHaptic('like');
+                      setHeartPop(true);
+                      setTimeout(() => setHeartPop(false), 380);
+                      toggleLike(currentTrack);
+                    }}
                     aria-label="Добавить в любимые"
-                    className={`shrink-0 w-11 h-11 rounded-full bg-dark-surface-container-low border border-dark-outline-variant flex items-center justify-center active:scale-90 transition-transform duration-state-change ${
-                      trackLiked ? 'text-accent animate-heart-pop' : 'text-muted hover:text-dark-on-surface'
-                    }`}
+                    className={`shrink-0 w-11 h-11 rounded-full bg-white/[0.06] border border-white/[0.1] flex items-center justify-center spring-press ${
+                      heartPop ? 'animate-heart-pop' : ''
+                    } ${trackLiked ? 'text-accent' : 'text-white/75 hover:text-white'}`}
                   >
                     <Heart size={20} fill={trackLiked ? 'currentColor' : 'none'} />
                   </button>
                 )}
               </div>
 
-              {/* Integrated Live Lyrics Peek (Tap to expand!) */}
+              {/* Integrated Live Lyrics Peek */}
               <button
                 type="button"
-                onClick={() => setMobileTab('lyrics')}
-                className="w-full rounded-lg bg-dark-surface-container-low border border-dark-outline-variant px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md hover:bg-dark-surface-container active:scale-[0.99] transition-all duration-state-change text-left"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setMobileTab('lyrics');
+                }}
+                className="w-full rounded-2xl bg-white/[0.06] border border-white/[0.1] px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.09] spring-press text-left"
               >
-                <div className="flex flex-col gap-gutter-xs min-w-0">
-                  <span className="font-label text-label-sm text-accent">Текст сейчас</span>
-                  <p className="font-title text-body-md text-dark-on-surface truncate font-medium">
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="font-label text-label-xs uppercase tracking-wider" style={{ color: 'var(--dynamic-accent)' }}>
+                    Текст сейчас
+                  </span>
+                  <p className="font-title text-body-md text-white truncate font-medium">
                     {lyrics?.lines && activeLineIndex >= 0 && lyrics.lines[activeLineIndex]
                       ? lyrics.lines[activeLineIndex].text
-                      : 'Нажмите, чтобы открыть караоке-текст'}
+                      : 'Нажмите, чтобы открыть текст песни'}
                   </p>
                 </div>
-                <Maximize2 size={18} className="text-muted shrink-0" />
+                <Maximize2 size={17} className="text-white/60 shrink-0" />
               </button>
             </main>
 
@@ -610,7 +652,6 @@ export function ImmersiveNowPlaying() {
               className="relative z-10 flex flex-col gap-gutter-lg shrink-0"
               onTouchStart={(e) => e.stopPropagation()}
             >
-              {/* Dynamic Waveform Progress */}
               <div className="flex flex-col gap-gutter-xs">
                 <DynamicTrackWaveform
                   trackId={currentTrack?.id || ''}
@@ -620,10 +661,10 @@ export function ImmersiveNowPlaying() {
                   onSeek={seek}
                 />
                 <div className="flex items-center justify-between px-1">
-                  <span className="font-mono text-mono-sm text-muted tabular-nums">
+                  <span className="font-mono text-mono-sm text-white/60 tabular-nums">
                     {formatDuration(currentTime * 1000)}
                   </span>
-                  <span className="font-mono text-mono-sm text-muted tabular-nums">
+                  <span className="font-mono text-mono-sm text-white/60 tabular-nums">
                     {formatDuration(duration * 1000)}
                   </span>
                 </div>
@@ -633,10 +674,13 @@ export function ImmersiveNowPlaying() {
               <div className="flex items-center justify-between gap-gutter-md">
                 <button
                   type="button"
-                  onClick={toggleShuffle}
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    toggleShuffle();
+                  }}
                   aria-label="Перемешать"
-                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
-                    shuffle ? 'text-accent' : 'text-muted hover:text-dark-on-surface'
+                  className={`w-11 h-11 rounded-full flex items-center justify-center spring-press ${
+                    shuffle ? 'text-accent' : 'text-white/65 hover:text-white'
                   }`}
                 >
                   <Shuffle size={20} />
@@ -644,18 +688,24 @@ export function ImmersiveNowPlaying() {
 
                 <button
                   type="button"
-                  onClick={playPrev}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    playPrev();
+                  }}
                   aria-label="Предыдущий трек"
-                  className="w-12 h-12 rounded-full flex items-center justify-center text-dark-on-surface active:scale-95 transition-transform duration-state-change"
+                  className="w-12 h-12 rounded-full flex items-center justify-center text-white spring-press"
                 >
-                  <SkipBack size={26} />
+                  <SkipBack size={26} fill="currentColor" />
                 </button>
 
                 <button
                   type="button"
-                  onClick={togglePlay}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    togglePlay();
+                  }}
                   aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
-                  className="w-20 h-14 rounded-full bg-dark-on-surface text-dark-surface flex items-center justify-center shadow-xl active:scale-95 transition-transform duration-state-change"
+                  className="w-20 h-14 rounded-full bg-white text-[#10131C] flex items-center justify-center shadow-xl spring-press"
                 >
                   {isPlaying ? (
                     <Pause size={28} fill="currentColor" />
@@ -666,19 +716,25 @@ export function ImmersiveNowPlaying() {
 
                 <button
                   type="button"
-                  onClick={playNext}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    playNext();
+                  }}
                   aria-label="Следующий трек"
-                  className="w-12 h-12 rounded-full flex items-center justify-center text-dark-on-surface active:scale-95 transition-transform duration-state-change"
+                  className="w-12 h-12 rounded-full flex items-center justify-center text-white spring-press"
                 >
-                  <SkipForward size={26} />
+                  <SkipForward size={26} fill="currentColor" />
                 </button>
 
                 <button
                   type="button"
-                  onClick={toggleRepeat}
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    toggleRepeat();
+                  }}
                   aria-label="Повтор"
-                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
-                    repeat !== 'off' ? 'text-accent' : 'text-muted hover:text-dark-on-surface'
+                  className={`w-11 h-11 rounded-full flex items-center justify-center spring-press ${
+                    repeat !== 'off' ? 'text-accent' : 'text-white/65 hover:text-white'
                   }`}
                 >
                   {repeat === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
@@ -686,52 +742,71 @@ export function ImmersiveNowPlaying() {
               </div>
 
               {/* Thumb-Reachable Utility Strip */}
-              <div className="grid grid-cols-4 gap-gutter-sm">
+              <div className="grid grid-cols-4 gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    triggerHaptic('light');
                     if (currentTrack) {
                       usePlayerStore.getState().startEntityWave('track', currentTrack.id);
                     }
                   }}
-                  className="flex flex-col items-center gap-gutter-xs py-gutter-sm rounded-lg bg-dark-surface-container-low text-dark-on-surface hover:bg-dark-surface-container active:scale-95 transition-all"
+                  className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-white/[0.06] border border-white/[0.08] text-white/90 hover:bg-white/[0.1] spring-press"
                 >
-                  <Radio size={18} className="text-accent" />
-                  <span className="font-label text-label-sm">Похожие</span>
+                  <Radio size={17} style={{ color: 'var(--dynamic-accent)' }} />
+                  <span className="font-label text-[11px]">Похожие</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setMobileTab('lyrics')}
-                  className="flex flex-col items-center gap-gutter-xs py-gutter-sm rounded-lg bg-dark-surface-container-low text-dark-on-surface hover:bg-dark-surface-container active:scale-95 transition-all"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setMobileTab('lyrics');
+                  }}
+                  className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-white/[0.06] border border-white/[0.08] text-white/90 hover:bg-white/[0.1] spring-press"
                 >
-                  <Mic2 size={18} />
-                  <span className="font-label text-label-sm">Текст</span>
+                  <Mic2 size={17} />
+                  <span className="font-label text-[11px]">Текст</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setEqOpen(true)}
-                  className="flex flex-col items-center gap-gutter-xs py-gutter-sm rounded-lg bg-dark-surface-container-low text-dark-on-surface hover:bg-dark-surface-container active:scale-95 transition-all"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setEqOpen(true);
+                  }}
+                  className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-white/[0.06] border border-white/[0.08] text-white/90 hover:bg-white/[0.1] spring-press"
                 >
-                  <Sliders size={18} />
-                  <span className="font-label text-label-sm">Звук</span>
+                  <Sliders size={17} />
+                  <span className="font-label text-[11px]">Звук</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setMobileTab('queue')}
-                  className="flex flex-col items-center gap-gutter-xs py-gutter-sm rounded-lg bg-dark-surface-container-low text-dark-on-surface hover:bg-dark-surface-container active:scale-95 transition-all"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setMobileTab('queue');
+                  }}
+                  className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-white/[0.06] border border-white/[0.08] text-white/90 hover:bg-white/[0.1] spring-press"
                 >
-                  <ListMusic size={18} />
-                  <span className="font-label text-label-sm">Очередь</span>
+                  <ListMusic size={17} />
+                  <span className="font-label text-[11px]">Очередь</span>
                 </button>
               </div>
             </footer>
           </div>
-        )
+
+          {/* Mounted OVER the Player so swiping them down seamlessly reveals the Player underneath! */}
+          {mobileTab === 'lyrics' && (
+            <LyricsModal onBackToPlayer={() => setMobileTab('player')} />
+          )}
+          {mobileTab === 'queue' && (
+            <MobileQueueModal onBackToPlayer={() => setMobileTab('player')} />
+          )}
+        </div>
       ) : (
-        <>
+        <div className="relative flex flex-col h-full w-full bg-[#10131C] overflow-hidden animate-fade-in">
+          <AmbientBackgroundVisualizer coverUrl={coverUrl} accentColor="#FF3B5C" opacity={0.62} />
           {/* DESKTOP TOP HEADER (YM Aura v2) */}
           <div className="h-14 px-6 flex items-center justify-between z-10 shrink-0 border-b border-dark-outline-variant/60 backdrop-blur-xl bg-dark-surface/75">
             <button
@@ -1076,7 +1151,7 @@ export function ImmersiveNowPlaying() {
               )}
             </div>
           </div>
-        </>
+        </div>
       )}
     </div>
   );

@@ -281,8 +281,12 @@ export function MobileMiniPlayer() {
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
-      className="relative overflow-hidden rounded-xl bg-dark-surface-container-high/95 backdrop-blur-xl border border-dark-outline-variant px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md shadow-2xl cursor-pointer select-none touch-pan-y"
-      style={{ willChange: 'transform' }}
+      className="relative overflow-hidden rounded-2xl glass-surface px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md cursor-pointer select-none touch-pan-y"
+      style={{
+        willChange: 'transform',
+        background:
+          'linear-gradient(135deg, rgba(var(--dynamic-accent-rgb), 0.14), rgba(21, 24, 34, 0.88) 55%)',
+      }}
       aria-label="Мини-плеер: текущий трек (свайп вверх — открыть, свайп влево/вправо — переключить)"
     >
       {/* Background Revealed Indicator: Previous Track (Left) */}
@@ -348,9 +352,12 @@ export function MobileMiniPlayer() {
       >
         <button
           type="button"
-          onClick={togglePlay}
+          onClick={() => {
+            triggerHaptic('light');
+            togglePlay();
+          }}
           aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
-          className="w-9 h-9 rounded-full bg-dark-on-surface text-dark-surface flex items-center justify-center active:scale-95 transition-transform duration-state-change shadow-md"
+          className="w-9 h-9 rounded-full bg-dark-on-surface text-dark-surface flex items-center justify-center spring-press shadow-md"
         >
           {isLoading ? (
             <Loader2 size={16} className="animate-spin text-dark-surface" />
@@ -363,19 +370,25 @@ export function MobileMiniPlayer() {
 
         <button
           type="button"
-          onClick={playNext}
+          onClick={() => {
+            triggerHaptic('light');
+            playNext();
+          }}
           aria-label="Следующий трек"
-          className="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface hover:text-accent active:scale-95 transition-transform duration-state-change"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-dark-on-surface hover:text-accent spring-press"
         >
           <SkipForward size={18} />
         </button>
       </div>
 
       {/* Built-in 2px Progress Line */}
-      <div className="absolute bottom-0 left-gutter-md right-gutter-md h-0.5 bg-dark-surface-container-highest rounded-full overflow-hidden pointer-events-none z-10">
+      <div className="absolute bottom-0 left-gutter-md right-gutter-md h-0.5 bg-white/10 rounded-full overflow-hidden pointer-events-none z-10">
         <div
-          className="h-full bg-accent rounded-full transition-all duration-150"
-          style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }}
+          className="h-full rounded-full transition-all duration-150"
+          style={{
+            width: `${Math.min(100, Math.max(0, progressPercent))}%`,
+            backgroundColor: 'var(--dynamic-accent)',
+          }}
         />
       </div>
     </div>

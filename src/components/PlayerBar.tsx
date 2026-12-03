@@ -13,17 +13,22 @@ import {
   Loader2,
   Mic2,
   ListMusic,
+  Sliders,
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
+import { useEqualizerStore } from '../store/equalizerStore';
 import { VolumeControl } from './VolumeControl';
 import { ArtistLinks } from './ArtistLinks';
 import { formatCoverUrl, formatDuration } from '../types';
+import { triggerHaptic } from '../utils/haptics';
 
 export function PlayerBar() {
   const sideDrawer = useWindowStore((s) => s.sideDrawer);
   const setSideDrawer = useWindowStore((s) => s.setSideDrawer);
   const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
+  const setEqOpen = useEqualizerStore((s) => s.setModalOpen);
+  const eqEnabled = useEqualizerStore((s) => s.enabled);
 
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
@@ -55,6 +60,8 @@ export function PlayerBar() {
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubPercent, setScrubPercent] = useState<number | null>(null);
+  const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const [heartAnimating, setHeartAnimating] = useState(false);
   const scrubberRef = useRef<HTMLDivElement>(null);
 
   const calculateScrubRatio = useCallback((clientX: number) => {
@@ -65,7 +72,7 @@ export function PlayerBar() {
   }, []);
 
   const handleScrubberMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !currentTrack) return;
     e.preventDefault();
     setIsScrubbing(true);
     const initialRatio = calculateScrubRatio(e.clientX);
@@ -89,381 +96,286 @@ export function PlayerBar() {
     window.addEventListener('mouseup', onMouseUp);
   };
 
+  const handleLikeClick = () => {
+    if (!currentTrack) return;
+    triggerHaptic('like');
+    setHeartAnimating(true);
+    setTimeout(() => setHeartAnimating(false), 380);
+    toggleLike(currentTrack);
+  };
+
   const currentPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   const displayedPercent = isScrubbing && scrubPercent !== null ? scrubPercent : currentPercent;
+  const previewTimeSec =
+    hoverPercent !== null && duration > 0 ? (hoverPercent / 100) * duration : null;
 
   return (
-    <footer
-      style={{
-        height: 78,
-        backgroundColor: '#181B24',
-        borderTop: '1px solid rgba(45, 48, 58, 0.8)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '0 24px',
-        zIndex: 40,
-        flexShrink: 0,
-        position: 'relative',
-        userSelect: 'none',
-      }}
-    >
-      {/* LEFT: Current Track Info with Expandable Cover */}
-      <div
+    <div className="px-3 pb-3 pt-1 shrink-0 z-40 select-none">
+      <footer
+        className="glass-surface rounded-2xl h-[76px] px-4 lg:px-6 flex items-center justify-between gap-4 relative overflow-visible transition-shadow duration-500"
         style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 14,
-          width: '30%',
-          minWidth: 0,
+          boxShadow: isPlaying
+            ? 'inset 0 1px 0 rgba(255,255,255,0.09), 0 16px 40px -14px rgba(0,0,0,0.8), 0 8px 32px -16px rgba(var(--dynamic-accent-rgb), 0.32)'
+            : undefined,
         }}
       >
-        {currentTrack ? (
-          <>
-            {/* Square Cover (clickable to open Now Playing) */}
-            <div
-              onClick={() => setNowPlayingOpen(true)}
-              style={{
-                width: 52,
-                height: 52,
-                borderRadius: 8,
-                backgroundColor: '#161616',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                position: 'relative',
-                flexShrink: 0,
-                overflow: 'hidden',
-                cursor: 'pointer',
-              }}
-              className="playerbar-cover-hover"
-              title="Развернуть плеер «Сейчас играет»"
-            >
-              {currentTrack.cover_uri ? (
-                <img
-                  src={formatCoverUrl(currentTrack.cover_uri, '200x200')}
-                  alt={currentTrack.title}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+        {/* Subtle top edge dynamic glow */}
+        {isPlaying && (
+          <div
+            className="pointer-events-none absolute -top-px left-12 right-12 h-[1px] opacity-60 transition-opacity"
+            style={{
+              background:
+                'linear-gradient(90deg, transparent, var(--dynamic-accent), transparent)',
+            }}
+          />
+        )}
+
+        {/* LEFT: Current Track Info */}
+        <div className="flex items-center gap-3.5 w-[28%] lg:w-[30%] min-w-0">
+          {currentTrack ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setNowPlayingOpen(true)}
+                className="w-12 h-12 rounded-xl overflow-hidden bg-dark-surface-container border border-white/10 shrink-0 playerbar-cover-hover cursor-pointer relative group"
+                title="Развернуть плеер"
+              >
+                {currentTrack.cover_uri ? (
+                  <img
+                    src={formatCoverUrl(currentTrack.cover_uri, '200x200')}
+                    alt={currentTrack.title}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-muted">
+                    <Disc size={22} />
+                  </div>
+                )}
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setNowPlayingOpen(true)}
+                  className="block max-w-full text-left font-title text-[14px] font-bold text-white truncate hover:text-accent transition-colors cursor-pointer leading-snug"
+                  title={currentTrack.title}
+                >
+                  {currentTrack.title}
+                </button>
+                <div className="text-xs text-dark-on-surface-variant truncate mt-0.5">
+                  <ArtistLinks
+                    artists={currentTrack.artists}
+                    artistIds={currentTrack.artist_ids}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleLikeClick}
+                className={`p-2 rounded-full spring-press cursor-pointer shrink-0 ${
+                  heartAnimating ? 'animate-heart-pop' : ''
+                } ${trackLiked ? 'text-accent' : 'text-muted hover:text-white'}`}
+                title={trackLiked ? 'В любимых' : 'Добавить в любимые'}
+              >
+                <Heart
+                  size={17}
+                  fill={trackLiked ? 'currentColor' : 'none'}
                 />
+              </button>
+            </>
+          ) : (
+            <div className="text-xs text-muted">Включите трек или Мою Волну</div>
+          )}
+        </div>
+
+        {/* CENTER: Transport & Interactive Scrubber */}
+        <div className="flex flex-col items-center w-[42%] max-w-[540px] gap-1.5 min-w-0">
+          <div className="flex items-center gap-3.5">
+            <button
+              type="button"
+              onClick={toggleShuffle}
+              className={`p-1.5 rounded-lg spring-press cursor-pointer ${
+                shuffle ? 'text-accent bg-accent/15' : 'text-muted hover:text-white'
+              }`}
+              title="Перемешать"
+            >
+              <Shuffle size={15} />
+            </button>
+
+            <button
+              type="button"
+              onClick={playPrev}
+              className="p-1.5 text-dark-on-surface hover:text-white spring-press cursor-pointer"
+              title="Предыдущий трек"
+            >
+              <SkipBack size={18} fill="currentColor" />
+            </button>
+
+            <button
+              type="button"
+              onClick={togglePlay}
+              disabled={!currentTrack}
+              className="w-9 h-9 rounded-full text-white flex items-center justify-center spring-press cursor-pointer disabled:opacity-40 disabled:cursor-default"
+              style={{
+                backgroundColor: 'var(--dynamic-accent)',
+                boxShadow: isPlaying
+                  ? '0 4px 18px rgba(var(--dynamic-accent-rgb), 0.52)'
+                  : '0 2px 10px rgba(0, 0, 0, 0.35)',
+              }}
+              title={isLoading ? 'Буферизация...' : isPlaying ? 'Пауза' : 'Слушать'}
+            >
+              {isLoading ? (
+                <Loader2 size={16} className="animate-spin text-white" />
+              ) : isPlaying ? (
+                <Pause size={16} fill="currentColor" />
               ) : (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
-                  <Disc size={24} color="#666" />
+                <Play size={16} fill="currentColor" className="ml-0.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={playNext}
+              className="p-1.5 text-dark-on-surface hover:text-white spring-press cursor-pointer"
+              title="Следующий трек"
+            >
+              <SkipForward size={18} fill="currentColor" />
+            </button>
+
+            {waveMode ? (
+              <button
+                type="button"
+                onClick={dislikeWaveTrack}
+                disabled={!currentTrack}
+                className="p-1.5 text-muted hover:text-accent spring-press cursor-pointer disabled:opacity-40"
+                title="Не нравится (убрать из Волны)"
+              >
+                <ThumbsDown size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={toggleRepeat}
+                className={`p-1.5 rounded-lg spring-press cursor-pointer ${
+                  repeat !== 'off' ? 'text-accent bg-accent/15' : 'text-muted hover:text-white'
+                }`}
+                title={`Повтор: ${repeat}`}
+              >
+                {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
+              </button>
+            )}
+          </div>
+
+          {/* Interactive Scrubber */}
+          <div className="w-full flex items-center gap-2.5">
+            <span className="font-mono text-[11px] text-muted w-9 text-right tabular-nums shrink-0">
+              {formatDuration((isScrubbing && scrubPercent !== null ? (scrubPercent / 100) * duration : currentTime) * 1000)}
+            </span>
+
+            <div
+              ref={scrubberRef}
+              onMouseDown={handleScrubberMouseDown}
+              onMouseMove={(e) => {
+                if (!duration) return;
+                setHoverPercent(calculateScrubRatio(e.clientX) * 100);
+              }}
+              onMouseLeave={() => setHoverPercent(null)}
+              className="group relative flex-1 h-4 flex items-center cursor-pointer"
+            >
+              {previewTimeSec !== null && hoverPercent !== null && (
+                <div
+                  className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded-md bg-dark-surface-container-highest border border-white/10 font-mono text-[10px] text-white shadow-lg"
+                  style={{ left: `${hoverPercent}%` }}
+                >
+                  {formatDuration(previewTimeSec * 1000)}
                 </div>
               )}
-            </div>
 
-            {/* Title & Artists */}
-            <div style={{ overflow: 'hidden', minWidth: 0, flex: 1 }}>
-              <div
-                onClick={() => setNowPlayingOpen(true)}
-                style={{
-                  fontSize: 14,
-                  fontWeight: 700,
-                  color: '#ffffff',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  cursor: 'pointer',
-                  lineHeight: 1.3,
-                }}
-                title={currentTrack.title}
-              >
-                {currentTrack.title}
-              </div>
-
-              <div
-                style={{
-                  fontSize: 12,
-                  color: '#9EA3B8',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  marginTop: 2,
-                }}
-              >
-                <ArtistLinks
-                  artists={currentTrack.artists}
-                  artistIds={currentTrack.artist_ids}
+              <div className="w-full h-[3px] group-hover:h-[5px] transition-all rounded-full bg-white/[0.12] relative overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-[width] duration-75"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, displayedPercent))}%`,
+                    backgroundColor: 'var(--dynamic-accent)',
+                  }}
                 />
               </div>
+              <div
+                className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity"
+                style={{ left: `${Math.min(100, Math.max(0, displayedPercent))}%` }}
+              />
             </div>
 
-            {/* Like Heart */}
-            <button
-              onClick={() => toggleLike(currentTrack)}
-              style={{
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                padding: 6,
-                color: trackLiked ? '#FF3B5C' : '#9EA3B8',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                transition: 'transform 0.12s ease',
-              }}
-              title={trackLiked ? 'В любимых' : 'Добавить в любимые'}
-            >
-              <Heart
-                size={18}
-                fill={trackLiked ? '#FF3B5C' : 'transparent'}
-                color={trackLiked ? '#FF3B5C' : 'currentColor'}
-              />
-            </button>
-          </>
-        ) : (
-          <div style={{ fontSize: 13, color: '#666666' }}>
-            Включите трек или Мою Волну
+            <span className="font-mono text-[11px] text-muted w-9 text-left tabular-nums shrink-0">
+              {formatDuration(duration * 1000)}
+            </span>
           </div>
-        )}
-      </div>
+        </div>
 
-      {/* CENTER: Transport Controls & Scrubber */}
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          width: '40%',
-          maxWidth: 520,
-          gap: 6,
-        }}
-      >
-        {/* Buttons Row */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <button
-            onClick={toggleShuffle}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: shuffle ? '#FF3B5C' : '#6D7286',
-              cursor: 'pointer',
-              padding: 4,
-            }}
-            title="Перемешать"
-          >
-            <Shuffle size={15} />
-          </button>
-
-          <button
-            onClick={playPrev}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#E0E2EF',
-              cursor: 'pointer',
-              padding: 4,
-            }}
-            title="Предыдущий трек"
-          >
-            <SkipBack size={18} />
-          </button>
-
-          {/* Aura Accent Circular Play/Pause Button */}
-          <button
-            onClick={togglePlay}
-            disabled={!currentTrack}
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: '50%',
-              backgroundColor: '#FF3B5C',
-              border: 'none',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: currentTrack ? 'pointer' : 'default',
-              opacity: currentTrack ? 1 : 0.4,
-              boxShadow: isPlaying ? '0 0 16px rgba(255, 59, 92, 0.45)' : 'none',
-              transition: 'transform 0.1s ease',
-            }}
-            title={isLoading ? 'Буферизация...' : isPlaying ? 'Пауза' : 'Слушать'}
-          >
-            {isLoading ? (
-              <Loader2 size={16} className="animate-spin" color="#ffffff" />
-            ) : isPlaying ? (
-              <div style={{ display: 'flex', gap: 3 }}>
-                <div style={{ width: 3, height: 12, backgroundColor: '#ffffff', borderRadius: 1 }} />
-                <div style={{ width: 3, height: 12, backgroundColor: '#ffffff', borderRadius: 1 }} />
-              </div>
-            ) : (
-              <Play size={16} fill="#ffffff" color="#ffffff" style={{ marginLeft: 2 }} />
-            )}
-          </button>
-
-          <button
-            onClick={playNext}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#E0E2EF',
-              cursor: 'pointer',
-              padding: 4,
-            }}
-            title="Следующий трек"
-          >
-            <SkipForward size={18} />
-          </button>
-
-          {/* Dislike button for Wave */}
-          {waveMode && (
-            <button
-              onClick={dislikeWaveTrack}
-              disabled={!currentTrack}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#6D7286',
-                cursor: currentTrack ? 'pointer' : 'default',
-                padding: 4,
-                display: 'flex',
-                alignItems: 'center',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = '#FF3B5C')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = '#6D7286')}
-              title="Не нравится (убрать из Волны)"
+        {/* RIGHT: Quality, EQ, Lyrics/Queue & Volume */}
+        <div className="flex items-center justify-end gap-1.5 lg:gap-2 w-[30%] min-w-0">
+          {qualityTag && (
+            <span
+              className={`hidden xl:inline-flex font-mono text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                isLossless
+                  ? 'text-accent bg-accent/15 border-accent/40'
+                  : 'text-dark-on-surface-variant bg-white/[0.04] border-white/[0.08]'
+              }`}
             >
-              <ThumbsDown size={14} />
-            </button>
+              {qualityTag}
+            </span>
           )}
 
           <button
-            onClick={toggleRepeat}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: repeat !== 'off' ? '#FF3B5C' : '#6D7286',
-              cursor: 'pointer',
-              padding: 4,
-            }}
-            title={`Повтор: ${repeat}`}
+            type="button"
+            onClick={() => setEqOpen(true)}
+            className={`w-8 h-8 rounded-xl flex items-center justify-center spring-press cursor-pointer shrink-0 ${
+              eqEnabled
+                ? 'bg-accent/15 text-accent border border-accent/35'
+                : 'text-muted hover:text-white hover:bg-white/[0.06]'
+            }`}
+            title="Эквалайзер"
           >
-            {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
+            <Sliders size={15} />
           </button>
-        </div>
 
-        {/* Scrubber Rail & Timecodes */}
-        <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ fontSize: 11, color: '#777777', width: 34, textAlign: 'right', flexShrink: 0 }}>
-            {formatDuration(currentTime * 1000)}
-          </span>
-
-          <div
-            ref={scrubberRef}
-            onMouseDown={handleScrubberMouseDown}
-            style={{
-              flex: 1,
-              height: 14,
-              display: 'flex',
-              alignItems: 'center',
-              cursor: 'pointer',
-              position: 'relative',
-            }}
+          <button
+            type="button"
+            onClick={() => setSideDrawer(sideDrawer === 'lyrics' ? null : 'lyrics')}
+            className={`h-8 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold spring-press cursor-pointer shrink-0 ${
+              sideDrawer === 'lyrics'
+                ? 'bg-white/[0.14] text-white'
+                : 'text-muted hover:text-white hover:bg-white/[0.06]'
+            }`}
+            title="Текст песни"
           >
-            <div
-              style={{
-                width: '100%',
-                height: 3,
-                backgroundColor: 'rgba(255, 255, 255, 0.12)',
-                borderRadius: 2,
-                position: 'relative',
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  width: `${displayedPercent}%`,
-                  height: '100%',
-                  backgroundColor: '#FF3B5C',
-                  borderRadius: 2,
-                }}
-              />
-            </div>
+            <Mic2 size={15} />
+            <span className="hidden lg:inline">Текст</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSideDrawer(sideDrawer === 'queue' ? null : 'queue')}
+            className={`h-8 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold spring-press cursor-pointer shrink-0 ${
+              sideDrawer === 'queue'
+                ? 'bg-white/[0.14] text-white'
+                : 'text-muted hover:text-white hover:bg-white/[0.06]'
+            }`}
+            title="Очередь воспроизведения"
+          >
+            <ListMusic size={15} />
+            <span className="hidden lg:inline">Очередь</span>
+          </button>
+
+          <div className="w-px h-4 bg-white/[0.09] mx-0.5 hidden sm:block" />
+
+          <div className="hidden sm:block">
+            <VolumeControl width={82} />
           </div>
-
-          <span style={{ fontSize: 11, color: '#9EA3B8', fontFamily: 'var(--font-mono)', width: 36, textAlign: 'left', flexShrink: 0 }}>
-            {formatDuration(duration * 1000)}
-          </span>
         </div>
-      </div>
-
-      {/* RIGHT: Quality Badge, Slide-over Drawer Toggles & Volume */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'flex-end',
-          gap: 10,
-          width: '30%',
-        }}
-      >
-        {qualityTag && (
-          <span
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: 10,
-              fontWeight: isLossless ? 700 : 600,
-              padding: '3px 7px',
-              borderRadius: 999,
-              border: isLossless ? '1px solid rgba(255,59,92,0.45)' : '1px solid rgba(45,48,58,0.9)',
-              backgroundColor: isLossless ? 'rgba(255,59,92,0.14)' : '#1C1F29',
-              color: isLossless ? '#FF3B5C' : '#9EA3B8',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {qualityTag}
-          </span>
-        )}
-        {/* Synced Lyrics Drawer Toggle */}
-        <button
-          onClick={() => setSideDrawer(sideDrawer === 'lyrics' ? null : 'lyrics')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 10px',
-            borderRadius: 6,
-            backgroundColor: sideDrawer === 'lyrics' ? 'rgba(255, 255, 255, 0.15)' : 'transparent',
-            border: 'none',
-            color: sideDrawer === 'lyrics' ? '#ffffff' : '#888888',
-            fontSize: 12,
-            fontWeight: 600,
-            cursor: 'pointer',
-            transition: 'all 0.12s ease',
-          }}
-          title="Открыть текст песни"
-        >
-          <Mic2 size={15} />
-          <span>Текст</span>
-        </button>
-
-        {/* Queue Drawer Toggle */}
-        <button
-          onClick={() => setSideDrawer(sideDrawer === 'queue' ? null : 'queue')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '6px 10px',
-            borderRadius: 6,
-            backgroundColor: sideDrawer === 'queue' ? 'rgba(255, 255, 255, 0.15)' : 'transparent',
-            border: 'none',
-            color: sideDrawer === 'queue' ? '#ffffff' : '#888888',
-            fontSize: 12,
-            fontWeight: 600,
-            cursor: 'pointer',
-            transition: 'all 0.12s ease',
-          }}
-          title="Открыть очередь воспроизведения"
-        >
-          <ListMusic size={15} />
-          <span>Очередь</span>
-        </button>
-
-        <div style={{ width: 1, height: 18, backgroundColor: 'rgba(255, 255, 255, 0.1)', margin: '0 4px' }} />
-
-        {/* Volume Slider */}
-        <VolumeControl width={90} />
-      </div>
-    </footer>
+      </footer>
+    </div>
   );
 }
+export default PlayerBar;

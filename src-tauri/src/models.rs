@@ -74,6 +74,8 @@ pub struct ArtistDetailsDto {
     pub tracks_count: Option<u32>,
     #[serde(default)]
     pub albums_count: Option<u32>,
+    #[serde(default)]
+    pub derived_color: Option<String>,
     pub ratings: Option<ArtistRatingsDto>,
     pub description: Option<String>,
 }

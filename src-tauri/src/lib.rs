@@ -145,6 +145,8 @@ pub fn run() {
             cmd_get_liked_track_ids,
             cmd_get_tracks_by_ids,
             cmd_get_liked_tracks,
+            cmd_get_liked_artists,
+            cmd_get_similar_tracks,
             cmd_like_track,
             cmd_unlike_track,
             cmd_get_liked_album_ids,

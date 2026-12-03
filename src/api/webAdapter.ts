@@ -417,7 +417,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v6') {
+        if (k !== 'ym-pwa-v7') {
           await caches.delete(k);
         }
       }
@@ -1025,6 +1025,8 @@ export async function getArtistDetails(artistId: string): Promise<ArtistDetails>
     r.artist?.counts?.tracks != null ? Number(r.artist.counts.tracks) : undefined;
   const albums_count =
     r.artist?.counts?.directAlbums != null ? Number(r.artist.counts.directAlbums) : undefined;
+  const derived_color =
+    r.artist?.derivedColors?.accent || r.artist?.derivedColors?.average || undefined;
 
   const rawRatings = r.artist?.ratings || r.ratings;
   const ratings = rawRatings?.month != null
@@ -1046,6 +1048,7 @@ export async function getArtistDetails(artistId: string): Promise<ArtistDetails>
     monthly_listeners_delta,
     tracks_count,
     albums_count,
+    derived_color,
     ratings,
     description: r.artist?.description?.text || r.description,
   };
@@ -1076,6 +1079,36 @@ export async function getAlbumDetails(albumId: string): Promise<AlbumDetails> {
     likes_count: r.likesCount,
     track_count: r.trackCount ?? tracks.length,
   };
+}
+
+export async function getLikedArtists(): Promise<Artist[]> {
+  const uid = await ensureUid();
+  if (!uid) return [];
+  try {
+    const data = await ymFetch(`/users/${uid}/likes/artists`);
+    const list = Array.isArray(data.result) ? data.result : [];
+    return list
+      .map((item: any) => item?.artist || item)
+      .filter((a: any) => a?.id != null)
+      .map(parseArtistDto);
+  } catch {
+    return [];
+  }
+}
+
+export async function getSimilarTracks(trackId: string): Promise<TrackItem[]> {
+  try {
+    const data = await ymFetch(`/tracks/${encodeURIComponent(trackId)}/similar`);
+    const raw = data.result?.similarTracks || [];
+    const tracks: TrackItem[] = [];
+    for (const t of raw) {
+      const parsed = parseTrack(t);
+      if (parsed) tracks.push(parsed);
+    }
+    return tracks;
+  } catch {
+    return [];
+  }
 }
 
 export async function getLikedAlbumIds(): Promise<string[]> {

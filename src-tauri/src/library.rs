@@ -228,6 +228,63 @@ pub async fn unlike_track(track_id: &str) -> Result<()> {
     }
 }
 
+pub async fn get_liked_artists() -> Result<Vec<ArtistDto>> {
+    let uid = get_current_uid().await?;
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let url = format!("https://api.music.yandex.net/users/{}/likes/artists", uid);
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+
+    let json: serde_json::Value = resp.json().await?;
+    let arr = json
+        .get("result")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(arr
+        .iter()
+        .filter_map(|item| parse_artist_dto(item.get("artist").unwrap_or(item)))
+        .collect())
+}
+
+pub async fn get_similar_tracks(track_id: &str) -> Result<Vec<TrackItemDto>> {
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let client = get_http_client();
+
+    let url = format!("https://api.music.yandex.net/tracks/{}/similar", track_id);
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+
+    let json: serde_json::Value = resp.json().await?;
+    let arr = json
+        .get("result")
+        .and_then(|r| r.get("similarTracks"))
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(arr.iter().filter_map(parse_track_dto).collect())
+}
+
 pub async fn get_liked_album_ids() -> Result<Vec<String>> {
     let uid = get_current_uid().await?;
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
@@ -478,6 +535,10 @@ pub async fn get_artist_details(artist_id: &str) -> Result<ArtistDetailsDto> {
         .get("counts")
         .and_then(|c| c["directAlbums"].as_u64())
         .map(|n| n as u32);
+    let derived_color = artist_val
+        .get("derivedColors")
+        .and_then(|c| c["accent"].as_str().or_else(|| c["average"].as_str()))
+        .map(|s| s.to_string());
     let ratings = artist_val.get("ratings").and_then(|r| {
         r["month"].as_u64().map(|m| ArtistRatingsDto {
             month: m as u32,
@@ -501,6 +562,7 @@ pub async fn get_artist_details(artist_id: &str) -> Result<ArtistDetailsDto> {
         monthly_listeners_delta,
         tracks_count,
         albums_count,
+        derived_color,
         ratings,
         description,
     })

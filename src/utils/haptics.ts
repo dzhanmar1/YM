@@ -1,45 +1,112 @@
 /**
- * Micro-Haptics utility for gesture feedback on mobile devices.
- * Safely handles environments where navigator.vibrate is missing or restricted (e.g. iOS Safari).
+ * Cross-platform Micro-Haptics utility (Android Vibration API + iOS Safari 17.4+/18 Taptic Switch fallback).
  */
 
-export type HapticStyle = 'selection' | 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error';
+export type HapticStyle =
+  | 'tap'
+  | 'selection'
+  | 'light'
+  | 'medium'
+  | 'heavy'
+  | 'success'
+  | 'like'
+  | 'warning'
+  | 'error';
+
+const HAPTICS_STORAGE_KEY = 'ym_haptics_enabled';
+let iosSwitchLabelEl: HTMLLabelElement | null = null;
+
+export function isHapticsEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return localStorage.getItem(HAPTICS_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function isAppleTouchEnvironment(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPhone|iPad|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function triggerIosTapticSwitch(): void {
+  if (typeof document === 'undefined') return;
+  try {
+    if (!iosSwitchLabelEl) {
+      const label = document.createElement('label');
+      label.setAttribute('aria-hidden', 'true');
+      label.style.position = 'fixed';
+      label.style.top = '-9999px';
+      label.style.left = '-9999px';
+      label.style.width = '1px';
+      label.style.height = '1px';
+      label.style.opacity = '0.001';
+      label.style.pointerEvents = 'none';
+      label.style.overflow = 'hidden';
+
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('switch', '');
+      input.tabIndex = -1;
+
+      label.appendChild(input);
+      document.body.appendChild(label);
+      iosSwitchLabelEl = label;
+    }
+    iosSwitchLabelEl.click();
+  } catch {
+    // Ignore on unsupported WebKit versions
+  }
+}
 
 export function triggerHaptic(style: HapticStyle = 'light'): void {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+  if (!isHapticsEnabled()) return;
 
   try {
     if ('vibrate' in navigator && typeof navigator.vibrate === 'function') {
+      let didVibrate = false;
       switch (style) {
+        case 'tap':
+          didVibrate = navigator.vibrate(5);
+          break;
         case 'selection':
-          // Subtle click (e.g. dragging past threshold, scrubbing)
-          navigator.vibrate(6);
+          didVibrate = navigator.vibrate(6);
           break;
         case 'light':
-          // Standard tactile feedback (e.g. track swipe commit)
-          navigator.vibrate(10);
+          didVibrate = navigator.vibrate(10);
           break;
         case 'medium':
-          // Solid interaction tick (e.g. full sheet dismiss, like action)
-          navigator.vibrate(18);
+          didVibrate = navigator.vibrate(18);
           break;
         case 'heavy':
-          // Strong feedback
-          navigator.vibrate(28);
+          didVibrate = navigator.vibrate(28);
+          break;
+        case 'like':
+          didVibrate = navigator.vibrate([10, 35, 16]);
           break;
         case 'success':
-          // Double micro-pulse (e.g. added to queue)
-          navigator.vibrate([8, 40, 12]);
+          didVibrate = navigator.vibrate([8, 40, 12]);
           break;
         case 'warning':
-          navigator.vibrate([15, 60, 15]);
+          didVibrate = navigator.vibrate([15, 60, 15]);
           break;
         case 'error':
-          navigator.vibrate([20, 50, 20, 50, 30]);
+          didVibrate = navigator.vibrate([20, 45, 20, 45, 28]);
           break;
       }
+      if (didVibrate) return;
+    }
+
+    if (isAppleTouchEnvironment()) {
+      triggerIosTapticSwitch();
     }
   } catch {
-    // Fail silently in environments blocking vibration API
+    // Fail silently if blocked by browser policy
   }
 }

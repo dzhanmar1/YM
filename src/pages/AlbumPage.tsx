@@ -58,45 +58,43 @@ export function AlbumPage({ albumId, title }: AlbumPageProps) {
   };
 
   return (
-    <div className="min-h-full bg-dark-surface text-dark-on-surface px-4 md:px-8 pt-[calc(14px+var(--sat,0px))] pb-[calc(168px+var(--sab,0px))] md:pb-32">
-      <div className="flex items-center gap-3 mb-6">
-        <button
-          type="button"
-          onClick={() => goBack()}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-dark-surface-container border border-dark-outline-variant text-sm font-medium text-dark-on-surface hover:bg-dark-surface-container-high transition-colors cursor-pointer"
-        >
-          <ArrowLeft size={16} />
-          <span>Назад</span>
-        </button>
-      </div>
+    <div className="min-h-full bg-dark-surface text-dark-on-surface px-4 md:px-8 pt-[calc(14px+var(--sat,0px))] pb-[calc(168px+var(--sab,0px))] md:pb-28">
+      <div className="ym-page-container">
+        <div className="flex items-center gap-3 mb-5">
+          <button
+            type="button"
+            onClick={() => goBack()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/[0.06] border border-white/[0.09] text-sm font-medium text-white hover:bg-white/[0.1] spring-press cursor-pointer"
+          >
+            <ArrowLeft size={16} />
+            <span>Назад</span>
+          </button>
+        </div>
 
-      {/* Album Hero */}
-      <div className="relative overflow-hidden rounded-2xl bg-dark-surface-container border border-dark-outline-variant/80 p-5 md:p-7 mb-6">
-        {coverUrl && (
-          <div
-            className="absolute inset-0 opacity-20 blur-3xl scale-125 pointer-events-none"
-            style={{ backgroundImage: `url(${coverUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
-          />
-        )}
+        {/* Album Hero */}
+        <div className="relative overflow-hidden rounded-3xl glass-surface p-5 md:p-7 mb-7">
+          {coverUrl && (
+            <div
+              className="absolute inset-0 opacity-20 blur-3xl scale-125 pointer-events-none"
+              style={{ backgroundImage: `url(${coverUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
+            />
+          )}
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-end gap-5">
-          <div className="w-36 h-36 md:w-44 md:h-44 rounded-2xl overflow-hidden bg-dark-surface-container-highest border border-white/10 shadow-2xl shrink-0 mx-auto md:mx-0">
-            {coverUrl ? (
-              <img src={coverUrl} alt={displayTitle} className="w-full h-full object-cover" />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center text-dark-on-surface-variant">
-                <Disc size={44} />
-              </div>
-            )}
-          </div>
-
-          <div className="flex-1 min-w-0 text-center md:text-left">
-            <div className="font-label text-[11px] uppercase tracking-widest text-accent font-semibold mb-1">
-              Альбом
+          <div className="relative z-10 flex flex-col md:flex-row md:items-end gap-5">
+            <div className="w-36 h-36 md:w-44 md:h-44 rounded-2xl overflow-hidden bg-dark-surface-container border border-white/10 shadow-2xl shrink-0 mx-auto md:mx-0">
+              {coverUrl ? (
+                <img src={coverUrl} alt={displayTitle} className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-muted">
+                  <Disc size={44} />
+                </div>
+              )}
             </div>
-            <h1 className="font-display text-2xl md:text-4xl font-extrabold tracking-tight text-dark-on-surface">
-              {displayTitle}
-            </h1>
+
+            <div className="flex-1 min-w-0 text-center md:text-left">
+              <h1 className="font-display text-2xl md:text-4xl font-extrabold tracking-tight text-white">
+                {displayTitle}
+              </h1>
 
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 mt-2 text-sm text-dark-on-surface-variant">
               {artistNames.length > 0 && (
@@ -172,6 +170,7 @@ export function AlbumPage({ albumId, title }: AlbumPageProps) {
           ))}
         </div>
       ) : null}
+      </div>
     </div>
   );
 }

@@ -19,6 +19,8 @@ interface WindowState {
   yearRecapOpen: boolean;
   closeToTray: boolean;
   redWatchEnabled: boolean;
+  hapticsEnabled: boolean;
+  sidebarCollapsed: boolean;
 
   setViewMode: (mode: ViewMode) => Promise<void>;
   setAlwaysOnTop: (always: boolean) => Promise<void>;
@@ -34,6 +36,8 @@ interface WindowState {
   setYearRecapOpen: (open: boolean) => void;
   setCloseToTray: (closeToTray: boolean) => void;
   setRedWatchEnabled: (enabled: boolean) => void;
+  setHapticsEnabled: (enabled: boolean) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   initWindow: () => Promise<void>;
 }
 
@@ -67,6 +71,20 @@ export const useWindowStore = create<WindowState>((set, get) => ({
       localStorage.setItem('ym_redwatch_enabled', String(redWatchEnabled));
     } catch {}
     set({ redWatchEnabled });
+  },
+  hapticsEnabled: typeof window !== 'undefined' ? localStorage.getItem('ym_haptics_enabled') !== 'false' : true,
+  setHapticsEnabled: (hapticsEnabled: boolean) => {
+    try {
+      localStorage.setItem('ym_haptics_enabled', String(hapticsEnabled));
+    } catch {}
+    set({ hapticsEnabled });
+  },
+  sidebarCollapsed: typeof window !== 'undefined' ? localStorage.getItem('ym_sidebar_collapsed') === 'true' : false,
+  setSidebarCollapsed: (sidebarCollapsed: boolean) => {
+    try {
+      localStorage.setItem('ym_sidebar_collapsed', String(sidebarCollapsed));
+    } catch {}
+    set({ sidebarCollapsed });
   },
 
   setViewMode: async (mode: ViewMode) => {

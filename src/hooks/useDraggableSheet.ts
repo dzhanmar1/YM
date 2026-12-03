@@ -10,6 +10,8 @@ export interface DraggableSheetOptions {
   onDismiss: () => void;
   /** Optional callback for tracking progress (0 = closed/dismissed, 1 = fully open) */
   onProgress?: (progress: number, currentY: number) => void;
+  /** Optional backdrop element whose opacity fades in sync with the swipe */
+  backdropRef?: React.RefObject<HTMLElement | null>;
   /** Selector for element that triggers drag (e.g. header or handle). If omitted, entire sheet is draggable */
   dragHandleSelector?: string;
   /** Ref to a scrollable container inside the sheet to coordinate pull-to-dismiss at scrollTop === 0 */
@@ -26,6 +28,7 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
     velocityThreshold = 0.5,
     onDismiss,
     onProgress,
+    backdropRef,
     dragHandleSelector,
     scrollContainerRef,
     isOpen = true,
@@ -85,8 +88,11 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
         sheetRef.current.style.transition = 'none';
         sheetRef.current.style.willChange = 'transform';
       }
+      if (backdropRef?.current) {
+        backdropRef.current.style.transition = 'none';
+      }
     },
-    [dragHandleSelector, isOpen, scrollContainerRef]
+    [backdropRef, dragHandleSelector, isOpen, scrollContainerRef]
   );
 
   const handleTouchMove = useCallback(
@@ -156,13 +162,17 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
 
       if (state.rafId) cancelAnimationFrame(state.rafId);
       state.rafId = requestAnimationFrame(() => {
+        const progress = Math.max(0, 1 - Math.max(0, visualY) / (window.innerHeight * 0.72 || 520));
         if (sheetRef.current) {
           sheetRef.current.style.transform = `translate3d(0, ${Math.max(visualY, -30)}px, 0)`;
         }
-        optionsRef.current.onProgress?.(Math.max(0, 1 - visualY / (window.innerHeight || 800)), visualY);
+        if (backdropRef?.current) {
+          backdropRef.current.style.opacity = `${progress}`;
+        }
+        optionsRef.current.onProgress?.(progress, visualY);
       });
     },
-    [isOpen, scrollContainerRef, threshold]
+    [backdropRef, isOpen, scrollContainerRef, threshold]
   );
 
   const handleTouchEnd = useCallback(() => {
@@ -189,26 +199,34 @@ export function useDraggableSheet<T extends HTMLElement = HTMLDivElement>(
       // Dismiss committed!
       triggerHaptic('medium');
       if (sheetRef.current) {
-        sheetRef.current.style.transition = 'transform 0.22s cubic-bezier(0.32, 0, 0.67, 0)';
+        sheetRef.current.style.transition = 'transform 0.24s cubic-bezier(0.32, 0, 0.67, 0)';
         sheetRef.current.style.transform = 'translate3d(0, 100%, 0)';
+      }
+      if (backdropRef?.current) {
+        backdropRef.current.style.transition = 'opacity 0.22s ease-out';
+        backdropRef.current.style.opacity = '0';
       }
       setTimeout(() => {
         optionsRef.current.onDismiss();
-      }, 200);
+      }, 210);
     } else {
       // Snap back to open position
       if (sheetRef.current) {
-        sheetRef.current.style.transition = 'transform 0.26s cubic-bezier(0.18, 0.89, 0.32, 1.15)';
+        sheetRef.current.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
         sheetRef.current.style.transform = 'translate3d(0, 0, 0)';
         setTimeout(() => {
           if (sheetRef.current) {
             sheetRef.current.style.willChange = 'auto';
           }
-        }, 260);
+        }, 280);
+      }
+      if (backdropRef?.current) {
+        backdropRef.current.style.transition = 'opacity 0.24s ease-out';
+        backdropRef.current.style.opacity = '1';
       }
       optionsRef.current.onProgress?.(1, 0);
     }
-  }, [threshold, velocityThreshold]);
+  }, [backdropRef, threshold, velocityThreshold]);
 
   useEffect(() => {
     const el = sheetRef.current;

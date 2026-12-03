@@ -15,8 +15,10 @@ import {
   RefreshCw,
   ExternalLink,
   Loader2,
+  Vibrate,
 } from 'lucide-react';
 import * as api from '../api';
+import { triggerHaptic } from '../utils/haptics';
 import { isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useAuthStore } from '../store/authStore';
@@ -40,6 +42,8 @@ export function SettingsPage() {
   const setCloseToTray = useWindowStore((s) => s.setCloseToTray);
   const redWatchEnabled = useWindowStore((s) => s.redWatchEnabled);
   const setRedWatchEnabled = useWindowStore((s) => s.setRedWatchEnabled);
+  const hapticsEnabled = useWindowStore((s) => s.hapticsEnabled);
+  const setHapticsEnabled = useWindowStore((s) => s.setHapticsEnabled);
 
   const setEqModalOpen = useEqualizerStore((s) => s.setModalOpen);
 
@@ -416,6 +420,46 @@ export function SettingsPage() {
           </section>
         </>
       )}
+
+      {/* Haptics & Feel Section (Mobile PWA) */}
+      <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <Vibrate size={16} className="text-accent" />
+          <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+            Тактильный отклик и жесты
+          </h2>
+        </div>
+
+        <div
+          onClick={() => {
+            const next = !hapticsEnabled;
+            setHapticsEnabled(next);
+            if (next) setTimeout(() => triggerHaptic('success'), 20);
+          }}
+          className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+        >
+          <div className="min-w-0">
+            <span className="font-title text-title-sm text-dark-on-surface">
+              Вибрация и Taptic-отклик
+            </span>
+            <p className="font-body text-label-xs text-muted mt-0.5">
+              Лёгкий тактильный отклик при лайках, переключении вкладок и свайпах (Android + iOS)
+            </p>
+          </div>
+
+          <div
+            className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+              hapticsEnabled ? 'bg-accent' : 'bg-dark-surface-container-highest'
+            }`}
+          >
+            <div
+              className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                hapticsEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </div>
+        </div>
+      </section>
 
       {/* App Updates & Version Section */}
       <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">

@@ -5,8 +5,9 @@ use crate::http;
 use crate::library;
 use crate::lyrics::{self, SyncedLyrics};
 use crate::models::{
-    AlbumDetailsDto, AppUpdateInfoDto, ArtistDetailsDto, AuthStatus, CacheStatsDto, LandingDataDto,
-    LikedTrackRefDto, PlaylistDto, RotorStationDto, SearchResultsDto, StreamInfoDto, TrackItemDto,
+    AlbumDetailsDto, AppUpdateInfoDto, ArtistDetailsDto, ArtistDto, AuthStatus, CacheStatsDto,
+    LandingDataDto, LikedTrackRefDto, PlaylistDto, RotorStationDto, SearchResultsDto,
+    StreamInfoDto, TrackItemDto,
 };
 use crate::proxy;
 use crate::rotor;
@@ -313,6 +314,20 @@ pub async fn cmd_like_track(track_id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn cmd_unlike_track(track_id: String) -> Result<(), String> {
     library::unlike_track(&track_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_liked_artists() -> Result<Vec<ArtistDto>, String> {
+    library::get_liked_artists()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_similar_tracks(track_id: String) -> Result<Vec<TrackItemDto>, String> {
+    library::get_similar_tracks(&track_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -785,8 +800,8 @@ pub fn cmd_resize_mini_anchored(app: AppHandle, width: f64, height: f64) -> Resu
                 let curr_logical_x = curr_pos.x as f64 / factor;
                 let curr_logical_y = curr_pos.y as f64 / factor;
 
-                let new_logical_y = curr_logical_y + (curr_logical_h - height);
-                let new_logical_x = curr_logical_x + (curr_logical_w - width);
+                let new_logical_y = (curr_logical_y + (curr_logical_h - height)).max(8.0);
+                let new_logical_x = (curr_logical_x + (curr_logical_w - width)).max(8.0);
 
                 #[cfg(target_os = "windows")]
                 {

@@ -9,7 +9,9 @@ import {
   Disc,
   User,
   Trash2,
+  Sparkles,
 } from 'lucide-react';
+import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
 import { useNavigationStore } from '../store/navigationStore';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -258,7 +260,7 @@ export const TrackItemRow = memo(function TrackItemRow({
       onClick={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchEnd={(e) => e.stopPropagation()}
-      className="absolute right-2 top-11 z-40 w-52 rounded-xl bg-dark-surface-container-highest border border-dark-outline-variant shadow-2xl py-1.5 backdrop-blur-xl animate-fade-in"
+      className="absolute right-2 top-11 z-40 w-56 rounded-2xl glass-surface py-1.5 animate-fade-in"
     >
       <button
         type="button"
@@ -268,7 +270,7 @@ export const TrackItemRow = memo(function TrackItemRow({
           triggerHaptic('success');
           showFlash('Следующим в очереди');
         }}
-        className="w-full px-3 py-2 text-left text-[13px] text-dark-on-surface hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+        className="w-full px-3.5 py-2.5 text-left text-[13px] text-dark-on-surface hover:bg-white/[0.08] flex items-center gap-2.5 transition-colors cursor-pointer"
       >
         <ListPlus size={15} className="text-accent" />
         <span>Играть следующим</span>
@@ -277,12 +279,34 @@ export const TrackItemRow = memo(function TrackItemRow({
         type="button"
         onClick={() => {
           setMenuOpen(false);
+          triggerHaptic('light');
           startEntityWave('track', track.id);
         }}
-        className="w-full px-3 py-2 text-left text-[13px] text-dark-on-surface hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+        className="w-full px-3.5 py-2.5 text-left text-[13px] text-dark-on-surface hover:bg-white/[0.08] flex items-center gap-2.5 transition-colors cursor-pointer"
       >
         <Radio size={15} className="text-dark-on-surface-variant" />
         <span>Волна по треку</span>
+      </button>
+      <button
+        type="button"
+        onClick={async () => {
+          setMenuOpen(false);
+          triggerHaptic('light');
+          try {
+            const sim = await api.getSimilarTracks(track.id);
+            if (sim.length > 0) {
+              usePlayerStore.getState().setQueue(sim, 0, `Похожие на ${track.title}`);
+            } else {
+              showFlash('Похожие не найдены');
+            }
+          } catch {
+            showFlash('Ошибка загрузки');
+          }
+        }}
+        className="w-full px-3.5 py-2.5 text-left text-[13px] text-dark-on-surface hover:bg-white/[0.08] flex items-center gap-2.5 transition-colors cursor-pointer"
+      >
+        <Sparkles size={15} className="text-dark-on-surface-variant" />
+        <span>Похожие треки</span>
       </button>
       {track.artists.length > 0 && (
         <button
@@ -519,10 +543,10 @@ export const TrackItemRow = memo(function TrackItemRow({
             title={isCurrent && isPlaying ? 'Пауза' : 'Слушать'}
           >
             {isCurrent && isPlaying ? (
-              <div className="flex items-end gap-[2px] h-3.5">
-                <div className="eq-bar-1 w-[2.5px] bg-accent rounded-full" />
-                <div className="eq-bar-2 w-[2.5px] bg-accent rounded-full" />
-                <div className="eq-bar-3 w-[2.5px] bg-accent rounded-full" />
+              <div className="eq-bars">
+                <span />
+                <span />
+                <span />
               </div>
             ) : (
               <Play size={14} fill="currentColor" />

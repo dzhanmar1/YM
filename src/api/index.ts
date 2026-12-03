@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
   AlbumDetails,
   AppUpdateInfo,
+  Artist,
   ArtistDetails,
   AuthStatus,
   CacheStats,
@@ -221,6 +222,16 @@ export async function getArtistDetails(artistId: string): Promise<ArtistDetails>
 export async function getAlbumDetails(albumId: string): Promise<AlbumDetails> {
   if (!isTauri()) return web.getAlbumDetails(albumId);
   return invoke('cmd_get_album', { albumId });
+}
+
+export async function getLikedArtists(): Promise<Artist[]> {
+  if (!isTauri()) return web.getLikedArtists();
+  return invoke('cmd_get_liked_artists');
+}
+
+export async function getSimilarTracks(trackId: string): Promise<TrackItem[]> {
+  if (!isTauri()) return web.getSimilarTracks(trackId);
+  return invoke('cmd_get_similar_tracks', { trackId });
 }
 
 export async function getLikedAlbumIds(): Promise<string[]> {

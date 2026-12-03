@@ -53,21 +53,19 @@ export function RightDrawer() {
 
   return (
     <div
+      className="glass-surface rounded-2xl"
       style={{
         position: 'fixed',
-        top: 52,
-        bottom: 78,
-        right: 0,
-        width: 410,
+        top: 58,
+        bottom: 96,
+        right: 12,
+        width: 400,
         maxWidth: '90vw',
-        backgroundColor: '#181B24',
-        borderLeft: '1px solid rgba(45, 48, 58, 0.9)',
-        boxShadow: '-12px 0 32px rgba(0, 0, 0, 0.65)',
         zIndex: 45,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        animation: 'slideInRight 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+        animation: 'slideInRight 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
       {/* Header */}

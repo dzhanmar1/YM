@@ -75,12 +75,13 @@ export function PlaylistPage({ uid, kind, title, coverUri }: PlaylistPageProps) 
 
   return (
     <div className="min-h-full bg-dark-surface text-dark-on-surface px-4 md:px-8 pt-[calc(14px+var(--sat,0px))] pb-[calc(168px+var(--sab,0px))] md:pb-32">
+      <div className="ym-page-container">
       {/* Top Bar */}
       <div className="flex items-center gap-3 mb-6">
         <button
           type="button"
           onClick={() => goBack()}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-dark-surface-container border border-dark-outline-variant text-sm font-medium text-dark-on-surface hover:bg-dark-surface-container-high transition-colors cursor-pointer"
+          className="spring-press inline-flex items-center gap-2 px-3.5 py-2 rounded-xl glass-surface text-sm font-medium text-dark-on-surface hover:bg-dark-surface-container-high transition-colors cursor-pointer"
         >
           <ArrowLeft size={16} />
           <span>Назад</span>
@@ -88,16 +89,16 @@ export function PlaylistPage({ uid, kind, title, coverUri }: PlaylistPageProps) 
       </div>
 
       {/* Hero Card */}
-      <div className="relative overflow-hidden rounded-2xl bg-dark-surface-container border border-dark-outline-variant/80 p-5 md:p-7 mb-6">
+      <div className="relative overflow-hidden rounded-3xl glass-surface p-5 md:p-7 mb-6 shadow-[0_20px_50px_-20px_rgba(0,0,0,0.65)]">
         {coverUrl && (
           <div
-            className="absolute inset-0 opacity-20 blur-3xl scale-125 pointer-events-none"
+            className="absolute inset-0 opacity-25 blur-3xl scale-125 pointer-events-none"
             style={{ backgroundImage: `url(${coverUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
           />
         )}
 
         <div className="relative z-10 flex flex-col md:flex-row md:items-end gap-5">
-          <div className="w-36 h-36 md:w-44 md:h-44 rounded-2xl overflow-hidden bg-dark-surface-container-highest border border-white/10 shadow-2xl shrink-0 mx-auto md:mx-0">
+          <div className="w-36 h-36 md:w-44 md:h-44 rounded-2xl overflow-hidden bg-dark-surface-container-highest border border-white/10 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.7)] shrink-0 mx-auto md:mx-0">
             {coverUrl ? (
               <img src={coverUrl} alt={displayTitle} className="w-full h-full object-cover" />
             ) : (
@@ -108,9 +109,6 @@ export function PlaylistPage({ uid, kind, title, coverUri }: PlaylistPageProps) 
           </div>
 
           <div className="flex-1 min-w-0 text-center md:text-left">
-            <div className="font-label text-[11px] uppercase tracking-widest text-accent font-semibold mb-1.5">
-              Плейлист
-            </div>
             <h1 className="font-display text-2xl md:text-4xl font-extrabold tracking-tight text-dark-on-surface line-clamp-2">
               {displayTitle}
             </h1>
@@ -179,6 +177,7 @@ export function PlaylistPage({ uid, kind, title, coverUri }: PlaylistPageProps) 
           ))}
         </div>
       )}
+      </div>
     </div>
   );
 }

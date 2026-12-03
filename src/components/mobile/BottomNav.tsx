@@ -1,5 +1,6 @@
 import React from 'react';
 import { Radio, Search, Library } from 'lucide-react';
+import { triggerHaptic } from '../../utils/haptics';
 
 export type MobileTab = 'landing' | 'collection' | 'search';
 
@@ -8,73 +9,66 @@ interface BottomNavProps {
   onSelectTab: (tab: MobileTab) => void;
 }
 
+const TABS: Array<{ id: MobileTab; label: string; icon: typeof Radio }> = [
+  { id: 'landing', label: 'Поток', icon: Radio },
+  { id: 'search', label: 'Поиск', icon: Search },
+  { id: 'collection', label: 'Коллекция', icon: Library },
+];
+
 export function BottomNav({ currentTab, onSelectTab }: BottomNavProps) {
+  const activeIndex = Math.max(
+    0,
+    TABS.findIndex((t) => t.id === currentTab)
+  );
+
   return (
     <nav
       aria-label="Основная навигация"
-      className="rounded-full bg-dark-surface-container-low border border-dark-outline-variant p-gutter-xs shadow-lg select-none"
+      className="glass-surface rounded-full p-1 select-none"
     >
-      <ul className="grid grid-cols-3 items-center gap-gutter-xs">
-        {/* 1. Поток (Landing) */}
-        <li>
-          <button
-            type="button"
-            onClick={() => onSelectTab('landing')}
-            aria-current={currentTab === 'landing' ? 'page' : undefined}
-            className={`w-full flex items-center justify-center gap-gutter-xs py-gutter-sm rounded-full transition-all duration-state-change ${
-              currentTab === 'landing'
-                ? 'bg-dark-surface-container-high text-dark-on-surface shadow-sm'
-                : 'text-muted hover:text-dark-on-surface'
-            }`}
-          >
-            <Radio
-              size={18}
-              className={currentTab === 'landing' ? 'text-accent' : 'currentColor'}
-            />
-            <span className="font-label text-label-md">Поток</span>
-          </button>
-        </li>
+      <div className="relative grid grid-cols-3 items-center">
+        {/* Animated sliding pill indicator */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 w-1/3 rounded-full transition-transform duration-300 ease-[cubic-bezier(0.34,1.4,0.64,1)] pointer-events-none"
+          style={{
+            transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
+            background:
+              'linear-gradient(135deg, rgba(var(--dynamic-accent-rgb), 0.24), rgba(255,255,255,0.08))',
+            boxShadow:
+              'inset 0 1px 0 rgba(255,255,255,0.14), 0 4px 14px -4px rgba(var(--dynamic-accent-rgb), 0.35)',
+            border: '1px solid rgba(var(--dynamic-accent-rgb), 0.3)',
+          }}
+        />
 
-        {/* 2. Поиск (Search) */}
-        <li>
-          <button
-            type="button"
-            onClick={() => onSelectTab('search')}
-            aria-current={currentTab === 'search' ? 'page' : undefined}
-            className={`w-full flex items-center justify-center gap-gutter-xs py-gutter-sm rounded-full transition-all duration-state-change ${
-              currentTab === 'search'
-                ? 'bg-dark-surface-container-high text-dark-on-surface shadow-sm'
-                : 'text-muted hover:text-dark-on-surface'
-            }`}
-          >
-            <Search
-              size={18}
-              className={currentTab === 'search' ? 'text-accent' : 'currentColor'}
-            />
-            <span className="font-label text-label-md">Поиск</span>
-          </button>
-        </li>
-
-        {/* 3. Коллекция (Collection) */}
-        <li>
-          <button
-            type="button"
-            onClick={() => onSelectTab('collection')}
-            aria-current={currentTab === 'collection' ? 'page' : undefined}
-            className={`w-full flex items-center justify-center gap-gutter-xs py-gutter-sm rounded-full transition-all duration-state-change ${
-              currentTab === 'collection'
-                ? 'bg-dark-surface-container-high text-dark-on-surface shadow-sm'
-                : 'text-muted hover:text-dark-on-surface'
-            }`}
-          >
-            <Library
-              size={18}
-              className={currentTab === 'collection' ? 'text-accent' : 'currentColor'}
-            />
-            <span className="font-label text-label-md">Коллекция</span>
-          </button>
-        </li>
-      </ul>
+        {TABS.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = currentTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                if (tab.id !== currentTab) {
+                  triggerHaptic('selection');
+                }
+                onSelectTab(tab.id);
+              }}
+              aria-current={isActive ? 'page' : undefined}
+              className={`relative z-10 w-full flex items-center justify-center gap-1.5 py-2.5 rounded-full spring-press cursor-pointer ${
+                isActive ? 'text-white' : 'text-muted hover:text-dark-on-surface'
+              }`}
+            >
+              <Icon
+                size={17}
+                className="transition-colors duration-200"
+                style={{ color: isActive ? 'var(--dynamic-accent)' : undefined }}
+              />
+              <span className="font-label text-label-md font-semibold">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
     </nav>
   );
 }

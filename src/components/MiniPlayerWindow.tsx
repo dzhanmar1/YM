@@ -3,19 +3,33 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  Play, Pause, SkipBack, SkipForward, Heart, Disc,
-  Maximize2, Minimize2, ExternalLink, Sliders, ListMusic, Mic2, Radio,
-  Volume2, VolumeX, X
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Heart,
+  Disc,
+  Minimize2,
+  Maximize2,
+  ExternalLink,
+  ListMusic,
+  Mic2,
+  Radio,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import { formatCoverUrl, formatDuration, EqualizerPreset } from '../types';
 import type { TrackItem } from '../types';
+import { extractPaletteFromCover, applyCssPalette } from '../utils/colorExtractor';
 import { MiniLyricsPanel } from './mini/MiniLyricsPanel';
 import { MiniQueuePanel } from './mini/MiniQueuePanel';
-import { MiniEqPanel } from './mini/MiniEqPanel';
 import { MiniWavePanel } from './mini/MiniWavePanel';
 
-// ─── Types ─────────────────────────────────────────────────────────────────
-interface LyricLine { time_ms: number; text: string; }
+interface LyricLine {
+  time_ms: number;
+  text: string;
+}
 
 interface MiniMetaState {
   currentTrack: TrackItem | null;
@@ -38,27 +52,25 @@ interface MiniTimeState {
   activeLineIndex: number;
 }
 
-type MiniSubState = 'docked' | 'micro' | 'full' | 'karaoke' | 'queue' | 'eq' | 'wave_settings';
+type MiniBaseMode = 'pill' | 'card';
+type MiniDrawerTab = 'lyrics' | 'queue' | 'wave' | null;
 
-// Window Dimensions per state (logical pixels)
-const STATE_DIMS: Record<MiniSubState, { width: number; height: number }> = {
-  docked:        { width: 420, height: 34 },
-  micro:         { width: 360, height: 44 },
-  full:          { width: 420, height: 165 },
-  karaoke:       { width: 420, height: 420 },
-  queue:         { width: 420, height: 380 },
-  eq:            { width: 420, height: 260 },
-  wave_settings: { width: 420, height: 320 },
-};
+const MODE_STORAGE_KEY = 'ym_mini_mode';
 
-const EQ_PRESET_LIST: { id: EqualizerPreset; label: string }[] = [
-  { id: 'flat',        label: 'ОБЫЧНЫЙ' },
-  { id: 'bass_boost',  label: 'БАС ++' },
-  { id: 'vocal_boost', label: 'ВОКАЛ' },
-  { id: 'rock',        label: 'РОК' },
-  { id: 'electronic',  label: 'ЭЛЕКТРО' },
-  { id: 'chill',       label: 'РЕЛАКС' },
-];
+function readSavedMode(): MiniBaseMode {
+  try {
+    const raw = localStorage.getItem(MODE_STORAGE_KEY);
+    return raw === 'pill' ? 'pill' : 'card';
+  } catch {
+    return 'card';
+  }
+}
+
+function getTargetDims(mode: MiniBaseMode, drawer: MiniDrawerTab): { width: number; height: number } {
+  if (mode === 'pill') return { width: 352, height: 58 };
+  if (drawer !== null) return { width: 408, height: 436 };
+  return { width: 408, height: 164 };
+}
 
 export function MiniPlayerWindow() {
   const [meta, setMeta] = useState<MiniMetaState>({
@@ -82,13 +94,18 @@ export function MiniPlayerWindow() {
     activeLineIndex: -1,
   });
 
-  const [subState, setSubState] = useState<MiniSubState>('full');
+  const [baseMode, setBaseMode] = useState<MiniBaseMode>(readSavedMode);
+  const [activeDrawer, setActiveDrawer] = useState<MiniDrawerTab>(null);
 
-  const activeLyricRef = useRef<HTMLDivElement | null>(null);
+  const baseModeRef = useRef<MiniBaseMode>(baseMode);
+  baseModeRef.current = baseMode;
+
+  const activeDrawerRef = useRef<MiniDrawerTab>(activeDrawer);
+  activeDrawerRef.current = activeDrawer;
+
   const lastActionTimeRef = useRef(0);
-
-  // Background visualizer refs
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dynamicRgbRef = useRef('255, 59, 92');
   const audioEnergyRef = useRef<{ bass: number; mid: number; peak: number; bars: number[] }>({
     bass: 0,
     mid: 0,
@@ -102,9 +119,9 @@ export function MiniPlayerWindow() {
     }
   }, []);
 
-  // ─── Anchored Resize (grows UPWARDS from bottom-right) ─────────────────
-  const resizeToState = useCallback(async (s: MiniSubState) => {
-    const { width, height } = STATE_DIMS[s];
+  // Anchored resize (grows/shrinks keeping bottom-right anchor clamped cleanly)
+  const resizeWindow = useCallback(async (mode: MiniBaseMode, drawer: MiniDrawerTab) => {
+    const { width, height } = getTargetDims(mode, drawer);
     try {
       await invoke('cmd_resize_mini_anchored', { width, height });
     } catch {
@@ -112,50 +129,81 @@ export function MiniPlayerWindow() {
     }
   }, []);
 
-  const switchState = useCallback(async (s: MiniSubState) => {
-    const currentH = STATE_DIMS[subState].height;
-    const targetH = STATE_DIMS[s].height;
+  const applyLayout = useCallback(
+    async (nextMode: MiniBaseMode, nextDrawer: MiniDrawerTab) => {
+      const prevDims = getTargetDims(baseModeRef.current, activeDrawerRef.current);
+      const nextDims = getTargetDims(nextMode, nextDrawer);
 
-    if (targetH >= currentH) {
-      // Expanding: resize the OS window first, then render larger UI
-      await resizeToState(s);
-      setSubState(s);
-    } else {
-      // Shrinking: render the compact UI first, then resize the OS window
-      setSubState(s);
-      await resizeToState(s);
-    }
-  }, [resizeToState, subState]);
+      try {
+        localStorage.setItem(MODE_STORAGE_KEY, nextMode);
+      } catch {}
 
-  // Force exact window dimensions on mount
+      if (nextDims.height >= prevDims.height) {
+        await resizeWindow(nextMode, nextDrawer);
+        setBaseMode(nextMode);
+        setActiveDrawer(nextDrawer);
+      } else {
+        setBaseMode(nextMode);
+        setActiveDrawer(nextDrawer);
+        await resizeWindow(nextMode, nextDrawer);
+      }
+    },
+    [resizeWindow],
+  );
+
+  // Sync dynamic cover accent palette
+  const coverUrl = meta.currentTrack?.cover_uri ? formatCoverUrl(meta.currentTrack.cover_uri, '200x200') : null;
+  const microCoverUrl = meta.currentTrack?.cover_uri ? formatCoverUrl(meta.currentTrack.cover_uri, '100x100') : null;
+
   useEffect(() => {
-    resizeToState('full');
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let cancelled = false;
+    extractPaletteFromCover(coverUrl).then((palette) => {
+      if (cancelled) return;
+      applyCssPalette(palette);
+      dynamicRgbRef.current = palette.rgb;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [coverUrl]);
 
-  // ─── Intercept window close → restore main instead ────────────────────
+  // Initial dimensions on mount
+  useEffect(() => {
+    resizeWindow(baseModeRef.current, null);
+  }, [resizeWindow]);
+
+  // Intercept window close -> restore main instead
   useEffect(() => {
     const win = getCurrentWindow();
     let unlisten: (() => void) | undefined;
-    win.onCloseRequested(async (event) => {
-      event.preventDefault();
-      try { await invoke('cmd_hide_mini_player'); } catch {}
-    }).then((u) => { unlisten = u; });
-    return () => { if (unlisten) unlisten(); };
+    win
+      .onCloseRequested(async (event) => {
+        event.preventDefault();
+        try {
+          await invoke('cmd_hide_mini_player');
+        } catch {}
+      })
+      .then((u) => {
+        unlisten = u;
+      });
+    return () => {
+      if (unlisten) unlisten();
+    };
   }, []);
 
-  // ─── Listen to player state & lightweight time sync events ────────────
+  // Listen to player state, time sync, energy & show signal
   useEffect(() => {
     let uState: (() => void) | undefined;
     let uTime: (() => void) | undefined;
     let uShow: (() => void) | undefined;
     let uEnergy: (() => void) | undefined;
 
-    // When shown from main window, ensure state is set to full
     listen('mini-show', () => {
-      setSubState('full');
-      resizeToState('full');
-    }).then((fn) => { uShow = fn; });
+      setActiveDrawer(null);
+      resizeWindow(baseModeRef.current, null);
+    }).then((fn) => {
+      uShow = fn;
+    });
 
     listen<MiniMetaState & Partial<MiniTimeState>>('player-state', (event) => {
       const p = event.payload;
@@ -180,17 +228,22 @@ export function MiniPlayerWindow() {
           activeLineIndex: typeof p.activeLineIndex === 'number' ? p.activeLineIndex : -1,
         });
       }
-    }).then((fn) => { uState = fn; });
+    }).then((fn) => {
+      uState = fn;
+    });
 
     listen<MiniTimeState>('player-time', (event) => {
       setTime(event.payload);
-    }).then((fn) => { uTime = fn; });
+    }).then((fn) => {
+      uTime = fn;
+    });
 
     listen<{ bass: number; mid: number; peak: number; bars: number[] }>('audio-energy', (event) => {
       audioEnergyRef.current = event.payload;
-    }).then((fn) => { uEnergy = fn; });
+    }).then((fn) => {
+      uEnergy = fn;
+    });
 
-    // Request initial fresh state immediately on mount
     invoke('cmd_mini_action', { action: 'request_state', payload: null }).catch(() => {});
 
     return () => {
@@ -199,66 +252,17 @@ export function MiniPlayerWindow() {
       if (uTime) uTime();
       if (uEnergy) uEnergy();
     };
-  }, []);
+  }, [resizeWindow]);
 
-  // ─── Send action with debounce (for skip-type actions) ───────────────
-  const sendAction = useCallback(async (action: string, payload?: unknown) => {
-    const now = Date.now();
-    // Apply debounce only to prev/next to prevent double-skipping
-    if ((action === 'next' || action === 'prev') && now - lastActionTimeRef.current < 500) return;
-    lastActionTimeRef.current = now;
-
-    try {
-      await invoke('cmd_mini_action', {
-        action,
-        payload: payload !== undefined ? JSON.stringify(payload) : null,
-      });
-    } catch (e) {
-      console.error('mini action error:', e);
-    }
-  }, []);
-
-  // ─── Play / Pause Action ───────────────────────────────────────────────
-  const handleTogglePlay = useCallback(() => {
-    // Optimistically toggle for instant UI feedback
-    setMeta((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
-    sendAction('toggle_play');
-    // Request fresh state from main window after a short delay to ensure sync
-    setTimeout(() => {
-      invoke('cmd_mini_action', { action: 'request_state', payload: null }).catch(() => {});
-    }, 150);
-  }, [sendAction]);
-
-  const handlePrev = () => sendAction('prev');
-  const handleNext = () => sendAction('next');
-  const handleLike = () => {
-    if (meta.currentTrack) {
-      setMeta((prev) => ({ ...prev, isLiked: !prev.isLiked }));
-      sendAction('like', meta.currentTrack);
-    }
-  };
-
-  const handleExpandToMain = async () => {
-    try { await invoke('cmd_hide_mini_player'); } catch {}
-  };
-
-  // Auto-scroll active lyric
-  useEffect(() => {
-    if (subState === 'karaoke' && activeLyricRef.current) {
-      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [time.activeLineIndex, subState]);
-
-  // ─── Background Audio Visualizer Canvas Loop ──────────────────────────
+  // Background audio spectrum & smooth waveform canvas
   useEffect(() => {
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId: number;
+    let animId = 0;
     let smoothBass = 0;
-    let smoothMid = 0;
     const smoothBars = new Float32Array(8);
 
     const renderBg = () => {
@@ -279,62 +283,43 @@ export function MiniPlayerWindow() {
 
       const target = audioEnergyRef.current;
       smoothBass += (target.bass - smoothBass) * 0.18;
-      smoothMid += (target.mid - smoothMid) * 0.16;
 
       for (let i = 0; i < 8; i++) {
         const tb = target.bars[i] || 0;
         smoothBars[i] += (tb - smoothBars[i]) * 0.22;
       }
 
-      // Draw reactive background wave & spectrum when playing or fading
       const hasEnergy = smoothBass > 0.005 || smoothBars.some((b) => b > 0.005);
       if (hasEnergy) {
-        // 1. Subtle warm ambient pulse
-        const auraGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, 10, w * 0.5, h * 0.5, w * 0.8);
-        auraGrad.addColorStop(0, `rgba(249, 202, 36, ${Math.min(0.09, smoothBass * 0.12)})`);
+        const rgb = dynamicRgbRef.current;
+        const auraGrad = ctx.createRadialGradient(w * 0.22, h * 0.35, 8, w * 0.3, h * 0.4, w * 0.85);
+        auraGrad.addColorStop(0, `rgba(${rgb}, ${Math.min(0.16, smoothBass * 0.18)})`);
         auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = auraGrad;
         ctx.fillRect(0, 0, w, h);
 
-        // 2. Flowing acoustic sound wave curve across the lower background
         ctx.beginPath();
-        const pts = 36;
+        const pts = 32;
         ctx.moveTo(0, h);
         for (let i = 0; i <= pts; i++) {
           const x = (i / pts) * w;
           const barIdx = Math.min(7, Math.floor((i / pts) * 8));
           const val = smoothBars[barIdx] || 0;
-          const wave = Math.sin(i * 0.45 + Date.now() * 0.0035) * (3 + smoothBass * 4);
-          const y = h - (val * (h * 0.55) + wave + 2);
+          const wave = Math.sin(i * 0.42 + Date.now() * 0.0032) * (2.5 + smoothBass * 3.5);
+          const y = h - (val * (h * 0.38) + wave + 2);
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
         ctx.lineTo(w, h);
         ctx.closePath();
 
-        const waveGrad = ctx.createLinearGradient(0, h * 0.4, 0, h);
-        waveGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(0.18, 0.04 + smoothBass * 0.15)})`);
+        const waveGrad = ctx.createLinearGradient(0, h * 0.5, 0, h);
+        waveGrad.addColorStop(0, `rgba(${rgb}, ${Math.min(0.18, 0.04 + smoothBass * 0.16)})`);
         waveGrad.addColorStop(1, 'rgba(255, 255, 255, 0.01)');
         ctx.fillStyle = waveGrad;
         ctx.fill();
-
-        // 3. Crisp luminescent upper contour line
-        ctx.beginPath();
-        for (let i = 0; i <= pts; i++) {
-          const x = (i / pts) * w;
-          const barIdx = Math.min(7, Math.floor((i / pts) * 8));
-          const val = smoothBars[barIdx] || 0;
-          const wave = Math.sin(i * 0.45 + Date.now() * 0.0035) * (3 + smoothBass * 4);
-          const y = h - (val * (h * 0.55) + wave + 2);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.45, 0.12 + smoothBass * 0.4)})`;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
       }
 
-      // Only schedule next frame if playing or still fading out
       if (meta.isPlaying || hasEnergy) {
         animId = requestAnimationFrame(renderBg);
       }
@@ -344,69 +329,113 @@ export function MiniPlayerWindow() {
     return () => {
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [meta.isPlaying]);
+  }, [meta.isPlaying, baseMode, activeDrawer]);
 
-  const { currentTrack, isPlaying, isLiked, duration, volume, isMuted, queue, queueIndex, lyrics, eqPreset } = meta;
-  const { currentTime, activeLineIndex } = time;
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
-  const coverUrl = currentTrack?.cover_uri ? formatCoverUrl(currentTrack.cover_uri, '200x200') : null;
-  const microCoverUrl = currentTrack?.cover_uri ? formatCoverUrl(currentTrack.cover_uri, '100x100') : null;
+  const sendAction = useCallback(async (action: string, payload?: unknown) => {
+    const now = Date.now();
+    if ((action === 'next' || action === 'prev') && now - lastActionTimeRef.current < 450) return;
+    lastActionTimeRef.current = now;
 
-  const titleDisplay = currentTrack?.title || 'YM DESKTOP';
-  const artistDisplay = currentTrack?.artists?.join(', ') || 'Музыка не воспроизводится';
+    try {
+      await invoke('cmd_mini_action', {
+        action,
+        payload: payload !== undefined ? JSON.stringify(payload) : null,
+      });
+    } catch (e) {
+      console.error('mini action error:', e);
+    }
+  }, []);
 
-  const getWaveStatusLabel = () => {
+  const handleTogglePlay = useCallback(() => {
+    setMeta((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+    sendAction('toggle_play');
+    setTimeout(() => {
+      invoke('cmd_mini_action', { action: 'request_state', payload: null }).catch(() => {});
+    }, 150);
+  }, [sendAction]);
+
+  const handleLike = useCallback(() => {
+    if (!meta.currentTrack) return;
+    setMeta((prev) => ({ ...prev, isLiked: !prev.isLiked }));
+    sendAction('like', meta.currentTrack);
+  }, [meta.currentTrack, sendAction]);
+
+  const handleExpandToMain = useCallback(async () => {
+    try {
+      await invoke('cmd_hide_mini_player');
+    } catch {}
+  }, []);
+
+  const handleToggleDrawer = useCallback(
+    (tab: Exclude<MiniDrawerTab, null>) => {
+      const next = activeDrawer === tab ? null : tab;
+      applyLayout('card', next);
+    },
+    [activeDrawer, applyLayout],
+  );
+
+  const handleSeekClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!meta.duration) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const nextTime = pct * meta.duration;
+      setTime((prev) => ({ ...prev, currentTime: nextTime }));
+      sendAction('seek', nextTime);
+    },
+    [meta.duration, sendAction],
+  );
+
+  const getWaveBadgeLabel = () => {
     if (!meta.waveMode) return null;
     const cur = meta.waveModeId || '';
-    
-    // Activity mode - uses its own station
     if (cur.startsWith('activity:')) {
       const id = cur.replace('activity:', '');
       const map: Record<string, string> = {
-        work: 'РАБОТА',
-        'work-background': 'РАБОТА',
-        sport: 'СПОРТ',
-        workout: 'СПОРТ',
-        road: 'ДОРОГА',
-        driving: 'ДОРОГА',
-        wakeup: 'УТРО',
-        'wake-up': 'УТРО',
-        sleep: 'СОН',
-        'fall-asleep': 'СОН',
+        work: 'Фокус',
+        'work-background': 'Фокус',
+        sport: 'Спорт',
+        workout: 'Спорт',
+        road: 'Драйв',
+        driving: 'Драйв',
+        wakeup: 'Утро',
+        'wake-up': 'Утро',
+        sleep: 'Сон',
+        'fall-asleep': 'Сон',
       };
-      return `ВОЛНА // ${map[id] || id.toUpperCase()}`;
+      return `Волна · ${map[id] || id}`;
     }
-    
-    // Combined mood + character (joined by +)
     if (cur.includes('mood:') || cur.includes('character:')) {
-      const parts = cur.split('+');
       const labels: string[] = [];
-      for (const part of parts) {
+      for (const part of cur.split('+')) {
         if (part.startsWith('mood:')) {
-          const id = part.replace('mood:', '');
-          const map: Record<string, string> = { active: 'БОДРОЕ', fun: 'РАДОСТНОЕ', calm: 'СПОКОЙНОЕ', sad: 'ГРУСТНОЕ' };
-          labels.push(map[id] || id.toUpperCase());
+          const map: Record<string, string> = { active: 'Бодрое', fun: 'Радостное', calm: 'Спокойное', sad: 'Грустное' };
+          const k = part.replace('mood:', '');
+          labels.push(map[k] || k);
         } else if (part.startsWith('character:')) {
-          const id = part.replace('character:', '');
-          const map: Record<string, string> = { favorite: 'ЛЮБИМОЕ', discover: 'НЕЗНАКОМОЕ', popular: 'ПОПУЛЯРНОЕ' };
-          labels.push(map[id] || id.toUpperCase());
+          const map: Record<string, string> = { favorite: 'Любимое', discover: 'Незнакомое', popular: 'Популярное' };
+          const k = part.replace('character:', '');
+          labels.push(map[k] || k);
         }
       }
-      if (labels.length > 0) return `ВОЛНА // ${labels.join(' + ')}`;
+      if (labels.length > 0) return `Волна · ${labels.join(' + ')}`;
     }
-    
-    // Default wave (user:onyourwave)
-    return 'МОЯ ВОЛНА';
+    return 'Моя волна';
   };
 
-  const waveStatusLabel = getWaveStatusLabel();
+  const { currentTrack, isPlaying, isLiked, duration, volume, isMuted, queue, queueIndex, lyrics } = meta;
+  const { currentTime, activeLineIndex } = time;
+  const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const titleDisplay = currentTrack?.title || 'YM';
+  const artistDisplay = currentTrack?.artists?.join(', ') || 'Ничего не играет';
+  const waveBadge = getWaveBadgeLabel();
 
   return (
     <div
-      className={`mp-shell ${isPlaying ? 'mp-pulse-active' : ''}`}
-      style={{ position: 'relative', overflow: 'hidden' }}
+      className={`mp-shell ${baseMode === 'pill' ? 'mp-pill-shell' : ''} ${isPlaying ? 'mp-pulse-active' : ''} mp-drag`}
+      data-tauri-drag-region
+      onMouseDown={handleDragMouseDown}
     >
-      {/* Real-time reactive background audio spectrum & waveform visualizer */}
       <canvas
         ref={bgCanvasRef}
         style={{
@@ -418,397 +447,250 @@ export function MiniPlayerWindow() {
           zIndex: 0,
         }}
       />
-      {/* Ambient background illumination - only active on full player, never during menus */}
-      {isPlaying && coverUrl && subState === 'full' && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: -24,
-            backgroundImage: `url(${coverUrl})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            filter: 'blur(36px) saturate(2) brightness(0.25)',
-            opacity: 0.5,
-            pointerEvents: 'none',
-            zIndex: 0,
-          }}
-        />
-      )}
 
-      {/* ── 1. DOCKED STATUS INDICATOR ──────────────────────────────────── */}
-      {subState === 'docked' && (
-        <div
-          className="mp-docked-strip mp-drag"
-          data-tauri-drag-region
-          onMouseDown={handleDragMouseDown}
-          onClick={() => switchState('full')}
-          title="Клик: развернуть плеер"
-        >
-          <div className="mp-docked-left">
-            <button
-              className="mp-nodrag"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTogglePlay();
-              }}
-              title={isPlaying ? 'Пауза' : 'Воспроизведение'}
-              style={{
-                width: 18,
-                height: 18,
-                backgroundColor: '#ffffff',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                flexShrink: 0,
-                borderRadius: 1,
-                padding: 0,
-              }}
-            >
-              {isPlaying ? (
-                <div style={{ display: 'flex', gap: 2 }}>
-                  <span style={{ width: 2, height: 7, background: '#000' }} />
-                  <span style={{ width: 2, height: 7, background: '#000' }} />
-                </div>
-              ) : (
-                <div style={{
-                  width: 0, height: 0,
-                  borderStyle: 'solid',
-                  borderWidth: '3.5px 0 3.5px 6px',
-                  borderColor: 'transparent transparent transparent #000000',
-                  marginLeft: 1,
-                }} />
-              )}
-            </button>
-            <span>{isPlaying ? 'СЕЙЧАС ИГРАЕТ:' : 'ПАУЗА:'}</span>
-          </div>
-          <div className="mp-docked-right" data-tauri-drag-region>
-            <span>{titleDisplay} — {artistDisplay}</span>
-            <span className="mp-docked-cursor" />
-          </div>
-        </div>
-      )}
-
-      {/* ── 2. MICRO BAR STATE ──────────────────────────────────────────── */}
-      {subState === 'micro' && (
-        <div
-          className="mp-micro-bar mp-drag"
-          data-tauri-drag-region
-          onMouseDown={handleDragMouseDown}
-          onClick={() => switchState('full')}
-          title="Клик: открыть мини-плеер"
-        >
-          {/* Micro Square Cover */}
-          <div className="mp-micro-cover" data-tauri-drag-region>
-            {microCoverUrl ? (
-              <img src={microCoverUrl} alt="" />
-            ) : (
-              <Disc size={16} color="#555" />
-            )}
-          </div>
-
-          {/* Micro Play/Pause Quick Toggle */}
-          <button
-            className="mp-nodrag mp-micro-toggle-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleTogglePlay();
-            }}
-            title={isPlaying ? 'Пауза' : 'Воспроизведение'}
-            style={{
-              width: 22,
-              height: 22,
-              backgroundColor: '#ffffff',
-              border: 'none',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              flexShrink: 0,
-              borderRadius: 1,
-              padding: 0,
-            }}
+      {/* ─── MODE 1: PILL (352 x 58) ─────────────────────────────────────────── */}
+      {baseMode === 'pill' ? (
+        <div className="mp-pill-inner">
+          <div
+            className="mp-pill-cover mp-nodrag"
+            onClick={() => applyLayout('card', null)}
+            title="Развернуть мини-плеер"
           >
-            {isPlaying ? (
-              <div style={{ display: 'flex', gap: 2 }}>
-                <span style={{ width: 2.5, height: 8, background: '#000' }} />
-                <span style={{ width: 2.5, height: 8, background: '#000' }} />
-              </div>
+            {microCoverUrl ? (
+              <img src={microCoverUrl} alt={titleDisplay} />
             ) : (
-              <div style={{
-                width: 0, height: 0,
-                borderStyle: 'solid',
-                borderWidth: '4px 0 4px 7px',
-                borderColor: 'transparent transparent transparent #000000',
-                marginLeft: 1,
-              }} />
+              <Disc size={16} style={{ color: 'var(--text-muted)' }} />
             )}
-          </button>
+          </div>
 
-          {/* Micro Metadata */}
-          <div className="mp-micro-meta" data-tauri-drag-region>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} data-tauri-drag-region>
-              {waveStatusLabel && (
-                <span style={{ fontSize: 8, fontFamily: 'var(--font-mono)', color: '#FF3B5C', fontWeight: 900 }}>
-                  [ • ]
+          <div
+            className="mp-pill-meta mp-nodrag"
+            onDoubleClick={() => applyLayout('card', null)}
+            title={`${titleDisplay} — ${artistDisplay}`}
+          >
+            <div className="mp-pill-title">{titleDisplay}</div>
+            <div className="mp-pill-artist">
+              {isPlaying && (
+                <span className="mp-live-eq playing" style={{ height: 9 }}>
+                  <span className="mp-live-eq-bar bar-1" style={{ height: 9 }} />
+                  <span className="mp-live-eq-bar bar-2" style={{ height: 9 }} />
+                  <span className="mp-live-eq-bar bar-3" style={{ height: 9 }} />
                 </span>
               )}
-              <span className="mp-micro-title">{titleDisplay}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {artistDisplay}
+              </span>
             </div>
-            <span className="mp-micro-artist">{artistDisplay}</span>
           </div>
 
-          {/* Micro Duration */}
-          <span className="mp-micro-time" data-tauri-drag-region>
-            {formatDuration(currentTime * 1000)} / {formatDuration(duration * 1000)}
-          </span>
+          <div className="mp-pill-controls mp-nodrag">
+            <button type="button" className="mp-ctrl-btn" onClick={() => sendAction('prev')} title="Предыдущий">
+              <SkipBack size={13} fill="currentColor" />
+            </button>
+            <button
+              type="button"
+              className="mp-play-btn pill-sm"
+              onClick={handleTogglePlay}
+              title={isPlaying ? 'Пауза' : 'Воспроизвести'}
+            >
+              {isPlaying ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />}
+            </button>
+            <button type="button" className="mp-ctrl-btn" onClick={() => sendAction('next')} title="Следующий">
+              <SkipForward size={13} fill="currentColor" />
+            </button>
+            <button
+              type="button"
+              className="mp-icon-btn"
+              onClick={() => applyLayout('card', null)}
+              title="Вид карточки"
+              style={{ marginLeft: 2 }}
+            >
+              <Maximize2 size={12} />
+            </button>
+            <button type="button" className="mp-icon-btn" onClick={handleExpandToMain} title="Открыть основное окно">
+              <ExternalLink size={12} />
+            </button>
+          </div>
 
-          {/* Micro Bottom Progress Line */}
-          <div className="mp-micro-prog-track">
-            <div className="mp-micro-prog-fill" style={{ width: `${progressPercent}%` }} />
+          <div className="mp-pill-progress">
+            <div className="mp-pill-progress-fill" style={{ width: `${progressPercent}%` }} />
           </div>
         </div>
-      )}
-
-      {/* ── 3. FULL MINI PLAYER ─────────────────────────────────────────── */}
-      {subState === 'full' && (
-        <div className="mp-full-container">
-          {/* Left: Square Artwork */}
-          <div
-            className="mp-art-box mp-drag"
-            data-tauri-drag-region
-            onMouseDown={handleDragMouseDown}
-            style={{ position: 'relative' }}
-          >
-            {coverUrl ? (
-              <img src={coverUrl} alt="" data-tauri-drag-region />
-            ) : (
-              <div
-                data-tauri-drag-region
-                style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#181B24' }}
-              >
-                <Disc size={36} color="#444" />
+      ) : (
+        <>
+          {/* ─── MODE 2 & 3: CARD TOP SECTION (408 x 164) ───────────────────────── */}
+          <div className="mp-card-section">
+            {/* Top Navigation Bar */}
+            <div className="mp-topbar mp-drag" data-tauri-drag-region>
+              <div className={`mp-brand-pill ${waveBadge ? 'is-wave' : ''}`}>
+                <span className="mp-brand-dot" />
+                <span>{waveBadge || 'YM'}</span>
               </div>
-            )}
-          </div>
 
-          {/* Right: Meta, Scrubber, Controls */}
-          <div className="mp-meta-panel">
-            {/* Row 1: Header Badge & Controls */}
-            <div
-              className="mp-top-row mp-drag"
-              data-tauri-drag-region
-              onMouseDown={handleDragMouseDown}
-            >
-              <span
-                className="mp-top-badge"
-                data-tauri-drag-region
-                style={{
-                  color: waveStatusLabel ? '#FF3B5C' : isPlaying ? '#E0E2EF' : '#9EA3B8',
-                  fontWeight: 800,
-                }}
-              >
-                {waveStatusLabel ? `[ • ] ${waveStatusLabel}` : isPlaying ? 'ВОСПРОИЗВЕДЕНИЕ' : 'ПАУЗА'}
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <div className="mp-top-actions mp-nodrag">
                 <button
-                  className="mp-expand-btn mp-nodrag"
-                  onClick={() => switchState('micro')}
-                  title="Компактный режим"
+                  type="button"
+                  className={`mp-tab-chip ${activeDrawer === 'lyrics' ? 'active' : ''}`}
+                  onClick={() => handleToggleDrawer('lyrics')}
+                  title="Текст песни"
+                >
+                  <Mic2 size={11} />
+                  <span>Текст</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mp-tab-chip ${activeDrawer === 'queue' ? 'active' : ''}`}
+                  onClick={() => handleToggleDrawer('queue')}
+                  title="Очередь"
+                >
+                  <ListMusic size={11} />
+                  <span>Очередь</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mp-tab-chip ${activeDrawer === 'wave' ? 'active' : ''}`}
+                  onClick={() => handleToggleDrawer('wave')}
+                  title="Волна и Эквалайзер"
+                >
+                  <Radio size={11} />
+                  <span>Волна</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="mp-icon-btn"
+                  onClick={() => applyLayout('pill', null)}
+                  title="Компактная капсула"
                 >
                   <Minimize2 size={12} />
                 </button>
                 <button
-                  className="mp-expand-btn mp-nodrag"
+                  type="button"
+                  className="mp-icon-btn"
                   onClick={handleExpandToMain}
-                  title="Развернуть в полное окно"
+                  title="Вернуться в основное окно"
                 >
-                  <Maximize2 size={12} />
+                  <ExternalLink size={12} />
+                </button>
+                <button type="button" className="mp-icon-btn" onClick={handleExpandToMain} title="Скрыть мини-плеер">
+                  <X size={13} />
                 </button>
               </div>
             </div>
 
-            {/* Title & Artist (Clean, Solid White, No Glitch) */}
-            <div
-              className="mp-drag"
-              data-tauri-drag-region
-              onMouseDown={handleDragMouseDown}
-            >
-              <div className="mp-track-title" title={titleDisplay} data-tauri-drag-region>
-                {titleDisplay}
+            {/* Cover + Track Meta + Like */}
+            <div className="mp-track-row">
+              <div className={`mp-cover-wrap ${isPlaying ? 'playing' : ''}`}>
+                {coverUrl ? (
+                  <img src={coverUrl} alt={titleDisplay} />
+                ) : (
+                  <Disc size={24} style={{ color: 'var(--text-dim)' }} />
+                )}
               </div>
-              <div className="mp-track-artist" title={artistDisplay} data-tauri-drag-region>
-                {artistDisplay}
-              </div>
-            </div>
 
-            {/* Progress Bar with Square Thumb */}
-            <div className="mp-prog-container mp-nodrag">
-              <div
-                className="mp-prog-bar"
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const clickX = e.clientX - rect.left;
-                  const ratio = Math.max(0, Math.min(1, clickX / rect.width));
-                  sendAction('seek', ratio * duration);
-                }}
+              <div className="mp-track-meta">
+                <div className="mp-track-title" title={titleDisplay}>
+                  {titleDisplay}
+                </div>
+                <div className="mp-track-artist" title={artistDisplay}>
+                  {artistDisplay}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className={`mp-like-btn mp-nodrag ${isLiked ? 'liked' : ''}`}
+                onClick={handleLike}
+                title={isLiked ? 'Убрать из любимого' : 'Мне нравится'}
               >
-                <div className="mp-prog-loaded" style={{ width: `${progressPercent}%` }} />
-                <div className="mp-prog-thumb" style={{ left: `${progressPercent}%` }} />
-              </div>
-              <div className="mp-prog-times">
-                <span className="mp-prog-time-cur">{formatDuration(currentTime * 1000)}</span>
-                <span>{formatDuration(duration * 1000)}</span>
-              </div>
+                <Heart size={14} fill={isLiked ? 'currentColor' : 'none'} />
+              </button>
             </div>
 
-            {/* Bottom Controls Row */}
-            <div className="mp-actions-row mp-nodrag">
-              {/* Playback Controls: Prev, Play, Next, Like */}
-              <div className="mp-controls-playback">
-                <button
-                  className="mp-btn"
-                  onClick={handlePrev}
-                  title="Предыдущий трек"
-                >
+            {/* Scrubber */}
+            <div className="mp-progress-wrap mp-nodrag">
+              <span className="mp-time">{formatDuration(currentTime * 1000)}</span>
+              <div className="mp-scrubber" onClick={handleSeekClick}>
+                <div className="mp-scrubber-track">
+                  <div className="mp-scrubber-fill" style={{ width: `${progressPercent}%` }} />
+                </div>
+                <div className="mp-scrubber-thumb" style={{ left: `${progressPercent}%` }} />
+              </div>
+              <span className="mp-time right">{formatDuration(duration * 1000)}</span>
+            </div>
+
+            {/* Transport + Volume */}
+            <div className="mp-transport-row mp-nodrag">
+              <div className={`mp-live-eq ${isPlaying ? 'playing' : 'paused'}`} style={{ width: 28 }}>
+                <div className="mp-live-eq-bar bar-1" />
+                <div className="mp-live-eq-bar bar-2" />
+                <div className="mp-live-eq-bar bar-3" />
+                <div className="mp-live-eq-bar bar-4" />
+              </div>
+
+              <div className="mp-transport-center">
+                <button type="button" className="mp-ctrl-btn" onClick={() => sendAction('prev')} title="Предыдущий">
                   <SkipBack size={14} fill="currentColor" />
                 </button>
-
-                {/* White Square Play Button */}
                 <button
-                  className="mp-square-play"
+                  type="button"
+                  className="mp-play-btn"
                   onClick={handleTogglePlay}
-                  title={isPlaying ? 'Пауза' : 'Воспроизведение'}
+                  title={isPlaying ? 'Пауза' : 'Воспроизвести'}
                 >
                   {isPlaying ? (
-                    <div style={{ display: 'flex', gap: 3 }}>
-                      <span style={{ width: 3, height: 12, background: '#000' }} />
-                      <span style={{ width: 3, height: 12, background: '#000' }} />
-                    </div>
+                    <Pause size={15} fill="currentColor" />
                   ) : (
-                    <div style={{
-                      width: 0, height: 0,
-                      borderStyle: 'solid',
-                      borderWidth: '6px 0 6px 11px',
-                      borderColor: 'transparent transparent transparent #000000',
-                      marginLeft: 2,
-                    }} />
+                    <Play size={15} fill="currentColor" style={{ marginLeft: 1.5 }} />
                   )}
                 </button>
-
-                <button
-                  className="mp-btn"
-                  onClick={handleNext}
-                  title="Следующий трек"
-                >
+                <button type="button" className="mp-ctrl-btn" onClick={() => sendAction('next')} title="Следующий">
                   <SkipForward size={14} fill="currentColor" />
-                </button>
-
-                <button
-                  className="mp-btn"
-                  onClick={handleLike}
-                  style={{ color: isLiked ? '#ff3344' : 'inherit' }}
-                  title={isLiked ? 'В любимых' : 'Добавить в любимые'}
-                >
-                  <Heart size={14} fill={isLiked ? '#ff3344' : 'transparent'} color={isLiked ? '#ff3344' : 'currentColor'} />
                 </button>
               </div>
 
-              {/* Tool Controls: Wave, EQ, Queue, Lyrics */}
-              <div className="mp-controls-tools">
+              <div className="mp-volume-wrap">
                 <button
-                  className="mp-btn"
-                  onClick={() => switchState('wave_settings')}
-                  title="Настройки Моей Волны"
+                  type="button"
+                  className="mp-icon-btn"
+                  onClick={() => sendAction('toggle_mute')}
+                  title={isMuted ? 'Включить звук' : 'Без звука'}
                 >
-                  <Radio size={14} />
+                  {isMuted || volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
                 </button>
-
-                <button
-                  className="mp-btn"
-                  onClick={() => switchState('eq')}
-                  title="Эквалайзер"
-                >
-                  <Sliders size={14} />
-                </button>
-
-                <button
-                  className="mp-btn"
-                  onClick={() => switchState('queue')}
-                  title="Очередь воспроизведения"
-                >
-                  <ListMusic size={14} />
-                </button>
-
-                <button
-                  className="mp-btn"
-                  onClick={() => switchState('karaoke')}
-                  title="Текст песни"
-                >
-                  <Mic2 size={14} />
-                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => sendAction('set_volume', Number(e.target.value))}
+                  className="mp-volume-range"
+                  aria-label="Громкость"
+                />
               </div>
             </div>
           </div>
-        </div>
-      )}
 
-      {/* ── 4. SYNCED LYRICS VIEW ───────────────────────────────────────── */}
-      {subState === 'karaoke' && (
-        <MiniLyricsPanel
-          lyrics={lyrics}
-          activeLineIndex={activeLineIndex}
-          isPlaying={isPlaying}
-          titleDisplay={titleDisplay}
-          currentTime={currentTime}
-          duration={duration}
-          onClose={() => switchState('full')}
-          onTogglePlay={handleTogglePlay}
-          sendAction={sendAction}
-        />
-      )}
-
-      {/* ── 5. QUEUE VIEW ───────────────────────────────────────────────── */}
-      {subState === 'queue' && (
-        <MiniQueuePanel
-          queue={queue}
-          queueIndex={queueIndex}
-          isPlaying={isPlaying}
-          titleDisplay={titleDisplay}
-          currentTime={currentTime}
-          duration={duration}
-          onClose={() => switchState('full')}
-          onTogglePlay={handleTogglePlay}
-          sendAction={sendAction}
-        />
-      )}
-
-      {/* ── 6. EQUALIZER PRESETS VIEW ───────────────────────────────────── */}
-      {subState === 'eq' && (
-        <MiniEqPanel
-          eqPreset={eqPreset || 'flat'}
-          isPlaying={isPlaying}
-          titleDisplay={titleDisplay}
-          currentTime={currentTime}
-          duration={duration}
-          onClose={() => switchState('full')}
-          onTogglePlay={handleTogglePlay}
-          sendAction={sendAction}
-        />
-      )}
-
-      {/* ── 7. WAVE SETTINGS VIEW ───────────────────────────────────────── */}
-      {subState === 'wave_settings' && (
-        <MiniWavePanel
-          meta={{
-            waveMode: Boolean(meta.waveMode),
-            waveStationId: meta.waveStationId ?? '',
-            waveModeId: meta.waveModeId,
-          }}
-          onClose={() => switchState('full')}
-          sendAction={sendAction}
-        />
+          {/* ─── EXPANDED GLASS DRAWER (Below Card) ─────────────────────────────── */}
+          {activeDrawer === 'lyrics' && (
+            <MiniLyricsPanel lyrics={lyrics} activeLineIndex={activeLineIndex} sendAction={sendAction} />
+          )}
+          {activeDrawer === 'queue' && (
+            <MiniQueuePanel queue={queue} queueIndex={queueIndex} isPlaying={isPlaying} sendAction={sendAction} />
+          )}
+          {activeDrawer === 'wave' && (
+            <MiniWavePanel
+              meta={{
+                waveMode: !!meta.waveMode,
+                waveStationId: meta.waveStationId || '',
+                waveModeId: meta.waveModeId,
+                eqPreset: meta.eqPreset,
+              }}
+              sendAction={sendAction}
+            />
+          )}
+        </>
       )}
     </div>
   );
