@@ -892,6 +892,348 @@ pub fn cmd_update_tray_tooltip(app: AppHandle, tooltip: String) -> Result<(), St
     Ok(())
 }
 
+// ==================== DISCORD RICH PRESENCE ====================
+
+#[tauri::command]
+pub fn cmd_discord_rpc_update(
+    client_id: String,
+    title: String,
+    artist: String,
+    album: String,
+    cover_url: String,
+    is_playing: bool,
+    position_sec: f64,
+    duration_sec: f64,
+) -> Result<(), String> {
+    crate::discord_rpc::update_presence(
+        client_id,
+        title,
+        artist,
+        album,
+        cover_url,
+        is_playing,
+        position_sec,
+        duration_sec,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cmd_discord_rpc_clear() -> Result<(), String> {
+    crate::discord_rpc::clear_presence();
+    Ok(())
+}
+
+// ==================== MUSICBRAINZ & WIKIPEDIA ENRICHMENT ====================
+
+static MB_ARTIST_CACHE: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, crate::models::ExternalArtistMetaDto>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+static MB_ALBUM_CACHE: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, crate::models::ExternalAlbumMetaDto>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+static MB_RATE_LIMIT: std::sync::LazyLock<tokio::sync::Mutex<std::time::Instant>> =
+    std::sync::LazyLock::new(|| {
+        tokio::sync::Mutex::new(
+            std::time::Instant::now() - std::time::Duration::from_secs(2),
+        )
+    });
+
+async fn throttle_musicbrainz() {
+    let mut last = MB_RATE_LIMIT.lock().await;
+    let elapsed = last.elapsed();
+    let min_gap = std::time::Duration::from_millis(1100);
+    if elapsed < min_gap {
+        tokio::time::sleep(min_gap - elapsed).await;
+    }
+    *last = std::time::Instant::now();
+}
+
+#[tauri::command]
+pub async fn cmd_get_artist_meta(name: String) -> Result<crate::models::ExternalArtistMetaDto, String> {
+    let clean = name.trim().to_string();
+    if clean.is_empty() {
+        return Ok(crate::models::ExternalArtistMetaDto {
+            found: false,
+            artist_type: None,
+            country: None,
+            area: None,
+            begin_year: None,
+            end_year: None,
+            ended: false,
+            tags: Vec::new(),
+            summary: None,
+            wikipedia_url: None,
+        });
+    }
+
+    let cache_key = clean.to_lowercase();
+    if let Some(cached) = MB_ARTIST_CACHE.lock().get(&cache_key).cloned() {
+        return Ok(cached);
+    }
+
+    let empty = crate::models::ExternalArtistMetaDto {
+        found: false,
+        artist_type: None,
+        country: None,
+        area: None,
+        begin_year: None,
+        end_year: None,
+        ended: false,
+        tags: Vec::new(),
+        summary: None,
+        wikipedia_url: None,
+    };
+
+    let client = http::get_http_client();
+    let ua = format!("YMDesktop/{} (https://github.com/dzhanmar1/YM)", env!("CARGO_PKG_VERSION"));
+
+    throttle_musicbrainz().await;
+    let query = format!("artist:\"{}\"", clean.replace('"', ""));
+    let search_url = format!(
+        "https://musicbrainz.org/ws/2/artist?query={}&limit=3&fmt=json",
+        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
+    );
+
+    let resp = match client.get(&search_url).header("User-Agent", &ua).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Ok(empty),
+    };
+    let json: serde_json::Value = match resp.json().await {
+        Ok(j) => j,
+        Err(_) => return Ok(empty),
+    };
+
+    let artists = match json["artists"].as_array() {
+        Some(a) if !a.is_empty() => a,
+        _ => return Ok(empty),
+    };
+
+    let best = artists.iter().find(|a| {
+        let score = a["score"].as_u64().unwrap_or(0);
+        let a_name = a["name"].as_str().unwrap_or("").to_lowercase();
+        score >= 88 || a_name == cache_key
+    });
+
+    let Some(best_artist) = best else {
+        MB_ARTIST_CACHE.lock().insert(cache_key, empty.clone());
+        return Ok(empty);
+    };
+
+    let mbid = best_artist["id"].as_str().unwrap_or("");
+    let artist_type = best_artist["type"].as_str().map(|s| s.to_string());
+    let country = best_artist["country"].as_str().map(|s| s.to_string());
+    let area = best_artist["area"]["name"].as_str().map(|s| s.to_string());
+    let begin_year = best_artist["life-span"]["begin"]
+        .as_str()
+        .and_then(|s| s.split('-').next())
+        .map(|s| s.to_string());
+    let end_year = best_artist["life-span"]["end"]
+        .as_str()
+        .and_then(|s| s.split('-').next())
+        .map(|s| s.to_string());
+    let ended = best_artist["life-span"]["ended"].as_bool().unwrap_or(false);
+
+    let mut tags: Vec<String> = best_artist["tags"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut wikipedia_url: Option<String> = None;
+    let mut wiki_lang: Option<String> = None;
+    let mut wiki_title: Option<String> = None;
+
+    if !mbid.is_empty() {
+        throttle_musicbrainz().await;
+        let detail_url = format!(
+            "https://musicbrainz.org/ws/2/artist/{}?inc=url-rels+tags&fmt=json",
+            mbid
+        );
+        if let Ok(detail_resp) = client.get(&detail_url).header("User-Agent", &ua).send().await {
+            if detail_resp.status().is_success() {
+                if let Ok(detail_json) = detail_resp.json::<serde_json::Value>().await {
+                    if tags.is_empty() {
+                        if let Some(arr) = detail_json["tags"].as_array() {
+                            let mut sorted: Vec<(&str, i64)> = arr
+                                .iter()
+                                .filter_map(|t| Some((t["name"].as_str()?, t["count"].as_i64().unwrap_or(0))))
+                                .collect();
+                            sorted.sort_by(|a, b| b.1.cmp(&a.1));
+                            tags = sorted.into_iter().take(5).map(|(n, _)| n.to_string()).collect();
+                        }
+                    }
+
+                    if let Some(rels) = detail_json["relations"].as_array() {
+                        let mut fallback_wiki: Option<(String, String, String)> = None;
+                        for rel in rels {
+                            if let Some(res_url) = rel["url"]["resource"].as_str() {
+                                if res_url.contains("wikipedia.org/wiki/") {
+                                    if let Ok(parsed_u) = url::Url::parse(res_url) {
+                                        let host = parsed_u.host_str().unwrap_or("");
+                                        let lang = host.split('.').next().unwrap_or("en").to_string();
+                                        let title = parsed_u
+                                            .path()
+                                            .trim_start_matches("/wiki/")
+                                            .to_string();
+                                        if lang == "ru" {
+                                            wikipedia_url = Some(res_url.to_string());
+                                            wiki_lang = Some(lang);
+                                            wiki_title = Some(title);
+                                            break;
+                                        } else if fallback_wiki.is_none() {
+                                            fallback_wiki = Some((res_url.to_string(), lang, title));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if wikipedia_url.is_none() {
+                            if let Some((u, l, t)) = fallback_wiki {
+                                wikipedia_url = Some(u);
+                                wiki_lang = Some(l);
+                                wiki_title = Some(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut summary: Option<String> = None;
+    if let (Some(lang), Some(title)) = (wiki_lang, wiki_title) {
+        let wiki_api = format!(
+            "https://{}.wikipedia.org/api/rest_v1/page/summary/{}",
+            lang, title
+        );
+        if let Ok(w_resp) = client.get(&wiki_api).header("User-Agent", &ua).send().await {
+            if w_resp.status().is_success() {
+                if let Ok(w_json) = w_resp.json::<serde_json::Value>().await {
+                    if let Some(ext) = w_json["extract"].as_str() {
+                        if !ext.trim().is_empty() {
+                            summary = Some(ext.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let dto = crate::models::ExternalArtistMetaDto {
+        found: true,
+        artist_type,
+        country,
+        area,
+        begin_year,
+        end_year,
+        ended,
+        tags,
+        summary,
+        wikipedia_url,
+    };
+    MB_ARTIST_CACHE.lock().insert(cache_key, dto.clone());
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn cmd_get_album_meta(
+    title: String,
+    artist: String,
+) -> Result<crate::models::ExternalAlbumMetaDto, String> {
+    let clean_title = title.trim().to_string();
+    let clean_artist = artist.trim().to_string();
+    let empty = crate::models::ExternalAlbumMetaDto {
+        found: false,
+        release_type: None,
+        first_release_date: None,
+        tags: Vec::new(),
+        disambiguation: None,
+    };
+
+    if clean_title.is_empty() {
+        return Ok(empty);
+    }
+
+    let cache_key = format!("{}::{}", clean_artist.to_lowercase(), clean_title.to_lowercase());
+    if let Some(cached) = MB_ALBUM_CACHE.lock().get(&cache_key).cloned() {
+        return Ok(cached);
+    }
+
+    let client = http::get_http_client();
+    let ua = format!("YMDesktop/{} (https://github.com/dzhanmar1/YM)", env!("CARGO_PKG_VERSION"));
+
+    throttle_musicbrainz().await;
+    let query = if clean_artist.is_empty() {
+        format!("releasegroup:\"{}\"", clean_title.replace('"', ""))
+    } else {
+        format!(
+            "releasegroup:\"{}\" AND artist:\"{}\"",
+            clean_title.replace('"', ""),
+            clean_artist.replace('"', "")
+        )
+    };
+    let search_url = format!(
+        "https://musicbrainz.org/ws/2/release-group?query={}&limit=3&fmt=json",
+        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
+    );
+
+    let resp = match client.get(&search_url).header("User-Agent", &ua).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Ok(empty),
+    };
+    let json: serde_json::Value = match resp.json().await {
+        Ok(j) => j,
+        Err(_) => return Ok(empty),
+    };
+
+    let groups = match json["release-groups"].as_array() {
+        Some(g) if !g.is_empty() => g,
+        _ => return Ok(empty),
+    };
+
+    let best = groups.iter().find(|g| g["score"].as_u64().unwrap_or(0) >= 82);
+    let Some(rg) = best else {
+        MB_ALBUM_CACHE.lock().insert(cache_key, empty.clone());
+        return Ok(empty);
+    };
+
+    let release_type = rg["primary-type"].as_str().map(|s| s.to_string());
+    let first_release_date = rg["first-release-date"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let disambiguation = rg["disambiguation"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let tags = rg["tags"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let dto = crate::models::ExternalAlbumMetaDto {
+        found: true,
+        release_type,
+        first_release_date,
+        tags,
+        disambiguation,
+    };
+    MB_ALBUM_CACHE.lock().insert(cache_key, dto.clone());
+    Ok(dto)
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_newer_semver;

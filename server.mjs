@@ -19,7 +19,7 @@ const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
 const BUILD_STARTED_AT = new Date().toISOString();
 
-let APP_VERSION = '0.3.1';
+let APP_VERSION = '0.4.0';
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
   if (pkgJson?.version) APP_VERSION = String(pkgJson.version);
@@ -43,6 +43,198 @@ const MIME_TYPES = {
 
 // In-memory stream resolution cache to avoid redundant Yandex API round-trips on Range requests (3 min TTL)
 const STREAM_CACHE_TTL_MS = 3 * 60 * 1000;
+
+// Polite MusicBrainz + Wikipedia metadata cache & rate-limit queue (1.1s between MB requests)
+const MB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const mbMetaCache = new Map();
+let mbQueue = Promise.resolve();
+let mbLastRequestAt = 0;
+
+function enqueueMusicBrainz(fn) {
+  const run = async () => {
+    const gap = Date.now() - mbLastRequestAt;
+    if (gap < 1100) {
+      await new Promise((r) => setTimeout(r, 1100 - gap));
+    }
+    mbLastRequestAt = Date.now();
+    return await fn();
+  };
+  const next = mbQueue.then(run, run);
+  mbQueue = next.catch(() => {});
+  return next;
+}
+
+function fetchJsonHttps(targetUrl, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(targetUrl);
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        path: u.pathname + u.search,
+        method: 'GET',
+        family: 4,
+        timeout: 8000,
+        headers: {
+          'User-Agent': `YMDesktop/${APP_VERSION} (https://github.com/dzhanmar1/YM)`,
+          Accept: 'application/json',
+          ...headers,
+        },
+      },
+      (upstream) => {
+        let raw = '';
+        upstream.on('data', (c) => (raw += c));
+        upstream.on('end', () => {
+          if (upstream.statusCode && upstream.statusCode >= 200 && upstream.statusCode < 300) {
+            try {
+              resolve(JSON.parse(raw));
+            } catch (e) {
+              reject(e);
+            }
+          } else {
+            reject(new Error(`HTTP ${upstream.statusCode}`));
+          }
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function resolveArtistExternalMeta(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return { found: false, ended: false, tags: [] };
+  const key = `artist:${clean.toLowerCase()}`;
+  const cached = mbMetaCache.get(key);
+  if (cached && Date.now() - cached.ts < MB_CACHE_TTL_MS) return cached.data;
+
+  const empty = { found: false, ended: false, tags: [] };
+  try {
+    const q = encodeURIComponent(`artist:"${clean.replace(/"/g, '')}"`);
+    const searchJson = await enqueueMusicBrainz(() =>
+      fetchJsonHttps(`https://musicbrainz.org/ws/2/artist?query=${q}&limit=3&fmt=json`)
+    );
+    const list = Array.isArray(searchJson?.artists) ? searchJson.artists : [];
+    const best = list.find(
+      (a) => (a.score || 0) >= 88 || String(a.name || '').toLowerCase() === clean.toLowerCase()
+    );
+    if (!best) {
+      mbMetaCache.set(key, { ts: Date.now(), data: empty });
+      return empty;
+    }
+
+    let tags = Array.isArray(best.tags) ? best.tags.map((t) => t.name).filter(Boolean).slice(0, 5) : [];
+    let wikipedia_url;
+    let wikiLang;
+    let wikiTitle;
+
+    if (best.id) {
+      try {
+        const detail = await enqueueMusicBrainz(() =>
+          fetchJsonHttps(`https://musicbrainz.org/ws/2/artist/${best.id}?inc=url-rels+tags&fmt=json`)
+        );
+        if (tags.length === 0 && Array.isArray(detail?.tags)) {
+          tags = [...detail.tags]
+            .sort((a, b) => (b.count || 0) - (a.count || 0))
+            .map((t) => t.name)
+            .filter(Boolean)
+            .slice(0, 5);
+        }
+        const rels = Array.isArray(detail?.relations) ? detail.relations : [];
+        let fallbackWiki = null;
+        for (const rel of rels) {
+          const resUrl = rel?.url?.resource;
+          if (typeof resUrl === 'string' && resUrl.includes('wikipedia.org/wiki/')) {
+            const u = new URL(resUrl);
+            const lang = u.hostname.split('.')[0] || 'en';
+            const title = u.pathname.replace(/^\/wiki\//, '');
+            if (lang === 'ru') {
+              wikipedia_url = resUrl;
+              wikiLang = lang;
+              wikiTitle = title;
+              break;
+            } else if (!fallbackWiki) {
+              fallbackWiki = { resUrl, lang, title };
+            }
+          }
+        }
+        if (!wikipedia_url && fallbackWiki) {
+          wikipedia_url = fallbackWiki.resUrl;
+          wikiLang = fallbackWiki.lang;
+          wikiTitle = fallbackWiki.title;
+        }
+      } catch {}
+    }
+
+    let summary;
+    if (wikiLang && wikiTitle) {
+      try {
+        const wJson = await fetchJsonHttps(
+          `https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${wikiTitle}`
+        );
+        if (typeof wJson?.extract === 'string' && wJson.extract.trim()) {
+          summary = wJson.extract.trim();
+        }
+      } catch {}
+    }
+
+    const dto = {
+      found: true,
+      artist_type: best.type || undefined,
+      country: best.country || undefined,
+      area: best.area?.name || undefined,
+      begin_year: best['life-span']?.begin ? String(best['life-span'].begin).split('-')[0] : undefined,
+      end_year: best['life-span']?.end ? String(best['life-span'].end).split('-')[0] : undefined,
+      ended: Boolean(best['life-span']?.ended),
+      tags,
+      summary,
+      wikipedia_url,
+    };
+    mbMetaCache.set(key, { ts: Date.now(), data: dto });
+    return dto;
+  } catch {
+    return empty;
+  }
+}
+
+async function resolveAlbumExternalMeta(title, artist) {
+  const cleanTitle = String(title || '').trim();
+  const cleanArtist = String(artist || '').trim();
+  if (!cleanTitle) return { found: false, tags: [] };
+  const key = `album:${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
+  const cached = mbMetaCache.get(key);
+  if (cached && Date.now() - cached.ts < MB_CACHE_TTL_MS) return cached.data;
+
+  const empty = { found: false, tags: [] };
+  try {
+    const queryStr = cleanArtist
+      ? `releasegroup:"${cleanTitle.replace(/"/g, '')}" AND artist:"${cleanArtist.replace(/"/g, '')}"`
+      : `releasegroup:"${cleanTitle.replace(/"/g, '')}"`;
+    const q = encodeURIComponent(queryStr);
+    const searchJson = await enqueueMusicBrainz(() =>
+      fetchJsonHttps(`https://musicbrainz.org/ws/2/release-group?query=${q}&limit=3&fmt=json`)
+    );
+    const groups = Array.isArray(searchJson?.['release-groups']) ? searchJson['release-groups'] : [];
+    const best = groups.find((g) => (g.score || 0) >= 82);
+    if (!best) {
+      mbMetaCache.set(key, { ts: Date.now(), data: empty });
+      return empty;
+    }
+
+    const dto = {
+      found: true,
+      release_type: best['primary-type'] || undefined,
+      first_release_date: best['first-release-date'] || undefined,
+      disambiguation: best.disambiguation || undefined,
+      tags: Array.isArray(best.tags) ? best.tags.map((t) => t.name).filter(Boolean).slice(0, 5) : [],
+    };
+    mbMetaCache.set(key, { ts: Date.now(), data: dto });
+    return dto;
+  } catch {
+    return empty;
+  }
+}
 const STREAM_CACHE_MAX = 250;
 const streamResolveCache = new Map();
 
@@ -572,6 +764,48 @@ const server = http.createServer(async (req, res) => {
       proxyReq.end();
     } else {
       req.pipe(proxyReq);
+    }
+    return;
+  }
+
+  // 4b. External Metadata (MusicBrainz + Wikipedia)
+  if (pathname === '/api/meta/artist' && req.method === 'GET') {
+    try {
+      const artistName = reqUrl.searchParams.get('name') || '';
+      const meta = await resolveArtistExternalMeta(artistName);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      res.end(JSON.stringify(meta));
+    } catch {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify({ found: false, tags: [] }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/meta/album' && req.method === 'GET') {
+    try {
+      const albumTitle = reqUrl.searchParams.get('title') || '';
+      const artistName = reqUrl.searchParams.get('artist') || '';
+      const meta = await resolveAlbumExternalMeta(albumTitle, artistName);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      res.end(JSON.stringify(meta));
+    } catch {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify({ found: false, tags: [] }));
     }
     return;
   }

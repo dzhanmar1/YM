@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import * as api from '../api';
 import { getChangelogForVersion } from '../data/changelog';
 import type { AppUpdateInfo } from '../types';
@@ -14,6 +14,13 @@ export type UpdateStatus =
   | 'downloading'
   | 'ready'
   | 'error';
+
+export type InstallStage =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting';
 
 function isNewerSemver(current: string, latest: string): boolean {
   const parse = (v: string) =>
@@ -45,6 +52,9 @@ function formatChangelogNotes(version: string): string {
 
 interface UpdaterState {
   status: UpdateStatus;
+  installStage: InstallStage;
+  downloadedBytes: number;
+  totalBytes: number;
   updateInfo: AppUpdateInfo | null;
   progress: number;
   downloadedInstallerPath: string | null;
@@ -66,6 +76,9 @@ let pendingTauriUpdate: any = null;
 
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   status: 'idle',
+  installStage: 'idle',
+  downloadedBytes: 0,
+  totalBytes: 0,
   updateInfo: null,
   progress: 0,
   downloadedInstallerPath: null,
@@ -77,12 +90,13 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   openWhatsNew: (mode = 'changelog') => set({ whatsNewOpen: true, whatsNewMode: mode }),
 
   closeWhatsNew: () => {
+    if (get().status === 'downloading') return;
     get().markVersionSeen();
     set({ whatsNewOpen: false });
   },
 
   markVersionSeen: () => {
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.2';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
     try {
       localStorage.setItem('ym_last_seen_version', currentVersion);
     } catch {}
@@ -97,7 +111,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'checking', error: null });
     }
 
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.2';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
 
     try {
       const reg = window.__YM_SW_REG__ || (await navigator.serviceWorker?.getRegistration?.());
@@ -125,6 +139,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         const targetVer = serverHasNewer ? serverVersion : currentVersion;
         set({
           status: 'available',
+          installStage: 'idle',
           bannerDismissed: false,
           error: null,
           updateInfo: {
@@ -142,6 +157,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
       set({
         status: silent ? 'idle' : 'up-to-date',
+        installStage: 'idle',
         error: null,
         updateInfo: {
           current_version: currentVersion,
@@ -154,6 +170,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     } catch (err: any) {
       set({
         status: silent ? 'idle' : 'error',
+        installStage: 'idle',
         error: err?.message || 'Не удалось проверить обновления PWA',
       });
     }
@@ -170,15 +187,16 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'checking', error: null });
     }
 
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.2';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0';
 
     try {
       const { check } = await import('@tauri-apps/plugin-updater');
-      const update = await check({ timeout: 8000 });
+      const update = await check({ timeout: 10000 });
       if (update) {
         pendingTauriUpdate = update;
         set({
           status: 'available',
+          installStage: 'idle',
           bannerDismissed: false,
           error: null,
           updateInfo: {
@@ -192,7 +210,8 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         });
         return;
       }
-    } catch {
+    } catch (err) {
+      console.warn('[Updater] plugin-updater check failed, falling back to GitHub API:', err);
       pendingTauriUpdate = null;
     }
 
@@ -201,6 +220,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       if (ghInfo.has_update) {
         set({
           status: 'available',
+          installStage: 'idle',
           updateInfo: {
             ...ghInfo,
             release_notes: ghInfo.release_notes || formatChangelogNotes(ghInfo.latest_version) || '',
@@ -211,6 +231,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       } else {
         set({
           status: silent ? 'idle' : 'up-to-date',
+          installStage: 'idle',
           updateInfo: ghInfo,
           error: null,
         });
@@ -218,6 +239,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     } catch (err: any) {
       set({
         status: silent ? 'idle' : 'error',
+        installStage: 'idle',
         error: err?.message || 'Не удалось проверить обновления',
       });
     }
@@ -229,7 +251,12 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
     // Path 0: PWA instant update (skipWaiting + clear stale caches + reload)
     if (!isTauri() || updateInfo.source === 'pwa') {
-      set({ status: 'downloading', progress: 60, error: null });
+      set({
+        status: 'downloading',
+        installStage: 'installing',
+        progress: 65,
+        error: null,
+      });
       try {
         if (window.__YM_APPLY_PWA_UPDATE__) {
           await window.__YM_APPLY_PWA_UPDATE__();
@@ -242,52 +269,101 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       return;
     }
 
-    // Path A: Signed Tauri native updater
-    if (pendingTauriUpdate && updateInfo.source === 'tauri' && isTauri()) {
-      set({ status: 'downloading', progress: 0, error: null });
+    // Re-attempt plugin-updater check once if pendingTauriUpdate wasn't populated yet
+    if (!pendingTauriUpdate && isTauri()) {
+      try {
+        const { check } = await import('@tauri-apps/plugin-updater');
+        const fresh = await check({ timeout: 10000 });
+        if (fresh) {
+          pendingTauriUpdate = fresh;
+        }
+      } catch (err) {
+        console.warn('[Updater] Retry check() before install failed:', err);
+      }
+    }
+
+    // Path A: Signed Tauri native silent updater
+    if (pendingTauriUpdate && isTauri()) {
+      set({
+        status: 'downloading',
+        installStage: 'downloading',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        progress: 0,
+        error: null,
+      });
       let downloaded = 0;
       let total = 0;
       try {
         await pendingTauriUpdate.downloadAndInstall((event: any) => {
           if (event.event === 'Started') {
             total = event.data?.contentLength || 0;
+            set({ totalBytes: total, installStage: 'downloading' });
           } else if (event.event === 'Progress') {
             downloaded += event.data?.chunkLength || 0;
-            const pct = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 50;
-            set({ progress: pct });
+            const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 50;
+            set({ downloadedBytes: downloaded, totalBytes: total, progress: pct });
           } else if (event.event === 'Finished') {
-            set({ progress: 100 });
+            set({
+              progress: 100,
+              downloadedBytes: total || downloaded,
+              installStage: 'verifying',
+            });
           }
         });
-        set({ status: 'ready', progress: 100 });
+
+        set({ status: 'ready', installStage: 'restarting', progress: 100 });
         const { relaunch } = await import('@tauri-apps/plugin-process');
         await relaunch();
         return;
       } catch (err: any) {
+        console.error('[Updater] native install failed:', err);
         set({
           status: 'error',
-          error: err?.message || 'Ошибка установки обновления Tauri',
+          installStage: 'idle',
+          error: err?.message || 'Ошибка автоматической установки обновления',
         });
         return;
       }
     }
 
-    // Path B: GitHub Release direct asset download or external browser page
+    // Path B: GitHub Release direct asset download + launch installer locally
     if (isTauri() && updateInfo.download_url && updateInfo.asset_name) {
-      set({ status: 'downloading', progress: 0, error: null });
+      set({
+        status: 'downloading',
+        installStage: 'downloading',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        progress: 0,
+        error: null,
+      });
       let unlisten: (() => void) | null = null;
       try {
-        unlisten = await listen<{ percent: number }>('update-download-progress', (event) => {
-          set({ progress: Math.min(100, Math.max(0, event.payload?.percent ?? 0)) });
-        });
+        unlisten = await listen<{ downloaded?: number; total?: number; percent: number }>(
+          'update-download-progress',
+          (event) => {
+            set({
+              downloadedBytes: event.payload?.downloaded ?? 0,
+              totalBytes: event.payload?.total ?? 0,
+              progress: Math.min(100, Math.max(0, event.payload?.percent ?? 0)),
+            });
+          }
+        );
         const savedPath = await api.downloadReleaseAsset(
           updateInfo.download_url,
           updateInfo.asset_name
         );
-        set({ status: 'ready', progress: 100, downloadedInstallerPath: savedPath });
+        set({
+          status: 'ready',
+          installStage: 'installing',
+          progress: 100,
+          downloadedInstallerPath: savedPath,
+        });
+        await openPath(savedPath).catch(() => {});
       } catch (err: any) {
         set({
           status: 'error',
+          installStage: 'idle',
           error: err?.message || 'Не удалось скачать установщик',
         });
       } finally {

@@ -194,6 +194,27 @@ export interface WaveSettings {
 export type ViewMode = 'full' | 'mini' | 'docked';
 export type SceneMode = 'default' | 'concentration' | 'workout' | 'relax';
 
+export interface ExternalArtistMeta {
+  found: boolean;
+  artist_type?: string;
+  country?: string;
+  area?: string;
+  begin_year?: string;
+  end_year?: string;
+  ended: boolean;
+  tags: string[];
+  summary?: string;
+  wikipedia_url?: string;
+}
+
+export interface ExternalAlbumMeta {
+  found: boolean;
+  release_type?: string;
+  first_release_date?: string;
+  tags: string[];
+  disambiguation?: string;
+}
+
 export function formatDuration(ms: number): string {
   const totalSeconds = Math.floor(ms / 1000);
   const minutes = Math.floor(totalSeconds / 60);

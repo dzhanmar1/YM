@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Play, Radio, Users, Heart, Disc, User, Loader2 } from 'lucide-react';
+import { ArrowLeft, Play, Radio, Users, Heart, Disc, User, Loader2, Globe, ExternalLink, ChevronDown, ChevronUp } from 'lucide-react';
 import * as api from '../api';
-import type { ArtistDetails } from '../types';
+import type { ArtistDetails, ExternalArtistMeta } from '../types';
 import { formatCoverUrl } from '../types';
 import { usePlayerStore } from '../store/playerStore';
 import { useNavigationStore } from '../store/navigationStore';
@@ -15,6 +15,8 @@ interface ArtistPageProps {
 
 export function ArtistPage({ artistId, name }: ArtistPageProps) {
   const [details, setDetails] = useState<ArtistDetails | null>(null);
+  const [extMeta, setExtMeta] = useState<ExternalArtistMeta | null>(null);
+  const [bioExpanded, setBioExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,11 +31,24 @@ export function ArtistPage({ artistId, name }: ArtistPageProps) {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setExtMeta(null);
+    setBioExpanded(false);
 
     api
       .getArtistDetails(artistId)
       .then((res) => {
-        if (!cancelled) setDetails(res);
+        if (!cancelled) {
+          setDetails(res);
+          const lookupName = res?.artist?.name || name;
+          if (lookupName) {
+            api
+              .getArtistExternalMeta(lookupName)
+              .then((meta) => {
+                if (!cancelled && meta?.found) setExtMeta(meta);
+              })
+              .catch(() => {});
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err?.message || 'Не удалось загрузить профиль артиста');
@@ -45,7 +60,7 @@ export function ArtistPage({ artistId, name }: ArtistPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [artistId]);
+  }, [artistId, name]);
 
   const artistName = details?.artist.name || name || 'Исполнитель';
   const coverUrl = details?.artist.cover_uri ? formatCoverUrl(details.artist.cover_uri, '400x400') : '';
@@ -178,6 +193,86 @@ export function ArtistPage({ artistId, name }: ArtistPageProps) {
         </div>
       ) : details ? (
         <div className="space-y-8">
+          {/* MusicBrainz & Wikipedia Enrichment */}
+          {extMeta && extMeta.found && (
+            <section className="glass-surface rounded-2xl p-4 sm:p-5 space-y-3 border border-white/[0.08]">
+              <div className="flex flex-wrap items-center gap-2">
+                {extMeta.artist_type && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.09] text-xs font-medium text-white/90">
+                    <User size={11} className="text-accent" />
+                    <span>
+                      {extMeta.artist_type === 'Group'
+                        ? 'Группа'
+                        : extMeta.artist_type === 'Person'
+                        ? 'Исполнитель'
+                        : extMeta.artist_type}
+                    </span>
+                  </span>
+                )}
+                {(extMeta.area || extMeta.country) && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.09] text-xs font-medium text-white/90">
+                    <Globe size={11} className="text-accent" />
+                    <span>{extMeta.area || extMeta.country}</span>
+                  </span>
+                )}
+                {extMeta.begin_year && (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.09] font-mono text-[11px] text-white/80">
+                    {extMeta.ended && extMeta.end_year
+                      ? `${extMeta.begin_year} — ${extMeta.end_year}`
+                      : `с ${extMeta.begin_year}`}
+                  </span>
+                )}
+                {extMeta.tags.slice(0, 4).map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2.5 py-0.5 rounded-full bg-accent/12 border border-accent/25 text-[11px] text-accent capitalize font-medium"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+
+              {extMeta.summary && (
+                <div className="space-y-2">
+                  <p className={`text-sm text-dark-on-surface-variant leading-relaxed ${bioExpanded ? '' : 'line-clamp-3'}`}>
+                    {extMeta.summary}
+                  </p>
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setBioExpanded(!bioExpanded)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline cursor-pointer"
+                    >
+                      {bioExpanded ? (
+                        <>
+                          <span>Свернуть</span>
+                          <ChevronUp size={13} />
+                        </>
+                      ) : (
+                        <>
+                          <span>Читать полностью</span>
+                          <ChevronDown size={13} />
+                        </>
+                      )}
+                    </button>
+
+                    {extMeta.wikipedia_url && (
+                      <a
+                        href={extMeta.wikipedia_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-muted hover:text-white transition-colors"
+                      >
+                        <span>Wikipedia</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Popular Tracks */}
           {details.popular_tracks.length > 0 && (
             <section>

@@ -175,43 +175,84 @@ export function parseTrack(val: any): TrackItem | null {
 }
 
 function parseTimestamp(tag: string): number | null {
-  const parts = tag.split(':');
-  if (parts.length < 2) return null;
-  const minutes = parseInt(parts[0], 10);
-  const secPart = parts[1];
-  let seconds = 0;
+  const m = tag.trim().match(/^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$/);
+  if (!m) return null;
+  const minutes = parseInt(m[1], 10);
+  const seconds = parseInt(m[2], 10);
+  if (seconds >= 60) return null;
+  const frac = m[3] || '';
   let ms = 0;
-  if (secPart.includes('.')) {
-    const [secStr, fracStr] = secPart.split('.');
-    seconds = parseInt(secStr, 10) || 0;
-    if (fracStr.length === 1) ms = parseInt(fracStr, 10) * 100;
-    else if (fracStr.length === 2) ms = parseInt(fracStr, 10) * 10;
-    else ms = parseInt(fracStr.slice(0, 3), 10) || 0;
-  } else {
-    seconds = parseInt(secPart, 10) || 0;
-  }
+  if (frac.length === 1) ms = parseInt(frac, 10) * 100;
+  else if (frac.length === 2) ms = parseInt(frac, 10) * 10;
+  else if (frac.length >= 3) ms = parseInt(frac.slice(0, 3), 10);
   return minutes * 60000 + seconds * 1000 + ms;
 }
 
+function cleanLyricText(raw: string): string {
+  return raw
+    .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '')
+    .replace(/[\uFEFF\u200B-\u200D\u2060]/g, '')
+    .replace(/&apos;|&#0?39;/gi, "'")
+    .replace(/&quot;|&#0?34;/gi, '"')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function parseLrc(lrcContent: string): SyncedLyrics {
+  const normalized = lrcContent.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  let offsetMs = 0;
+
+  // First pass: check [offset:+/-ms] header tag
+  for (const rawLine of normalized.split('\n')) {
+    const offMatch = rawLine.trim().match(/^\[offset:\s*([+-]?\d+)\s*\]$/i);
+    if (offMatch) {
+      const parsedOffset = parseInt(offMatch[1], 10);
+      if (Number.isFinite(parsedOffset)) offsetMs = parsedOffset;
+    }
+  }
+
   const lines: LyricLine[] = [];
   const rawLines: string[] = [];
-  for (const line of lrcContent.split('\n')) {
-    const trimmed = line.trim();
+
+  for (const rawLine of normalized.split('\n')) {
+    const trimmed = rawLine.trim();
     if (!trimmed) continue;
-    if (trimmed.startsWith('[') && trimmed.includes(']')) {
-      const idx = trimmed.indexOf(']');
-      const tag = trimmed.slice(1, idx);
-      const text = trimmed.slice(idx + 1).trim();
-      const timeMs = parseTimestamp(tag);
-      if (timeMs !== null) {
-        if (text) rawLines.push(text);
-        lines.push({ time_ms: timeMs, text });
-        continue;
-      }
+
+    // Skip metadata tags like [ar:...], [ti:...], [al:...], [by:...], [length:...], [offset:...], [re:...], [ve:...]
+    if (/^\[(ar|ti|al|au|by|length|offset|re|ve|id):[^\]]*\]$/i.test(trimmed)) {
+      continue;
     }
-    rawLines.push(trimmed);
+
+    // Collect one or more leading timestamps: [mm:ss.xx][mm:ss.xx]Line
+    let cursor = trimmed;
+    const timestamps: number[] = [];
+    while (cursor.startsWith('[')) {
+      const closeIdx = cursor.indexOf(']');
+      if (closeIdx === -1) break;
+      const tag = cursor.slice(1, closeIdx);
+      const tMs = parseTimestamp(tag);
+      if (tMs === null) break;
+      timestamps.push(Math.max(0, tMs - offsetMs));
+      cursor = cursor.slice(closeIdx + 1).trim();
+    }
+
+    const cleanedText = cleanLyricText(cursor);
+    if (!cleanedText) continue;
+
+    if (timestamps.length > 0) {
+      rawLines.push(cleanedText);
+      for (const time_ms of timestamps) {
+        lines.push({ time_ms, text: cleanedText });
+      }
+    } else {
+      rawLines.push(cleanedText);
+    }
   }
+
   lines.sort((a, b) => a.time_ms - b.time_ms);
   const is_synced = lines.length > 0;
   const finalLines: LyricLine[] = is_synced
@@ -417,7 +458,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v8') {
+        if (k !== 'ym-pwa-v9') {
           await caches.delete(k);
         }
       }
@@ -1197,4 +1238,29 @@ export async function checkGithubRelease(): Promise<AppUpdateInfo> {
     asset_name: chosenAsset?.name,
     source: 'github',
   };
+}
+
+export async function getArtistExternalMeta(name: string): Promise<import('../types').ExternalArtistMeta> {
+  try {
+    const res = await fetch(`/api/meta/artist?name=${encodeURIComponent(name)}`);
+    if (!res.ok) return { found: false, ended: false, tags: [] };
+    return await res.json();
+  } catch {
+    return { found: false, ended: false, tags: [] };
+  }
+}
+
+export async function getAlbumExternalMeta(
+  title: string,
+  artist: string
+): Promise<import('../types').ExternalAlbumMeta> {
+  try {
+    const res = await fetch(
+      `/api/meta/album?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`
+    );
+    if (!res.ok) return { found: false, tags: [] };
+    return await res.json();
+  } catch {
+    return { found: false, tags: [] };
+  }
 }

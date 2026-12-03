@@ -167,3 +167,26 @@ pub struct LandingDataDto {
     pub chart_tracks: Vec<ChartTrackDto>,
     pub new_releases: Vec<AlbumDto>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalArtistMetaDto {
+    pub found: bool,
+    pub artist_type: Option<String>,
+    pub country: Option<String>,
+    pub area: Option<String>,
+    pub begin_year: Option<String>,
+    pub end_year: Option<String>,
+    pub ended: bool,
+    pub tags: Vec<String>,
+    pub summary: Option<String>,
+    pub wikipedia_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalAlbumMetaDto {
+    pub found: bool,
+    pub release_type: Option<String>,
+    pub first_release_date: Option<String>,
+    pub tags: Vec<String>,
+    pub disambiguation: Option<String>,
+}

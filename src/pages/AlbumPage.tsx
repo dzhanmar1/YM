@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Play, Shuffle, Heart, Disc, Loader2 } from 'lucide-react';
 import * as api from '../api';
-import type { AlbumDetails } from '../types';
+import type { AlbumDetails, ExternalAlbumMeta } from '../types';
 import { formatCoverUrl } from '../types';
 import { usePlayerStore } from '../store/playerStore';
 import { useNavigationStore } from '../store/navigationStore';
@@ -15,6 +15,7 @@ interface AlbumPageProps {
 
 export function AlbumPage({ albumId, title }: AlbumPageProps) {
   const [details, setDetails] = useState<AlbumDetails | null>(null);
+  const [extMeta, setExtMeta] = useState<ExternalAlbumMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,11 +29,24 @@ export function AlbumPage({ albumId, title }: AlbumPageProps) {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setExtMeta(null);
 
     api
       .getAlbumDetails(albumId)
       .then((res) => {
-        if (!cancelled) setDetails(res);
+        if (!cancelled) {
+          setDetails(res);
+          const aTitle = res?.album?.title || title;
+          const aArtist = res?.artists?.[0]?.name || res?.album?.artist_name || '';
+          if (aTitle) {
+            api
+              .getAlbumExternalMeta(aTitle, aArtist)
+              .then((meta) => {
+                if (!cancelled && meta?.found) setExtMeta(meta);
+              })
+              .catch(() => {});
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err?.message || 'Не удалось загрузить альбом');
@@ -44,7 +58,7 @@ export function AlbumPage({ albumId, title }: AlbumPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [albumId]);
+  }, [albumId, title]);
 
   const displayTitle = details?.album.title || title || 'Альбом';
   const coverUrl = details?.album.cover_uri ? formatCoverUrl(details.album.cover_uri, '400x400') : '';
@@ -109,7 +123,32 @@ export function AlbumPage({ albumId, title }: AlbumPageProps) {
                 <span className="font-mono text-xs">· {details.tracks.length} треков</span>
               ) : null}
               {details?.genre && <span className="text-xs capitalize">· {details.genre}</span>}
+              {extMeta?.found && extMeta.release_type && (
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.09] text-[11px] text-white/85">
+                  {extMeta.release_type === 'Album'
+                    ? 'Альбом'
+                    : extMeta.release_type === 'Single'
+                    ? 'Сингл'
+                    : extMeta.release_type}
+                </span>
+              )}
+              {extMeta?.found && extMeta.first_release_date && !details?.album.year && (
+                <span className="font-mono text-xs">· {extMeta.first_release_date}</span>
+              )}
             </div>
+
+            {extMeta?.found && extMeta.tags.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-1.5 mt-2.5">
+                {extMeta.tags.slice(0, 4).map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2 py-0.5 rounded-full bg-accent/12 border border-accent/25 text-[11px] text-accent capitalize"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 mt-5">
               <button

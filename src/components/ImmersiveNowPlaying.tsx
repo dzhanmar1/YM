@@ -1100,21 +1100,21 @@ export function ImmersiveNowPlaying() {
                         const isPast = lyrics.is_synced && idx < activeLineIndex;
                         return (
                           <div
-                            key={idx}
+                            key={`${line.time_ms}-${idx}`}
                             ref={isActive ? activeLineRef : null}
                             onClick={() => {
                               if (lyrics.is_synced && line.time_ms !== undefined) seek(line.time_ms / 1000);
                             }}
-                            className={`px-3 py-1.5 rounded-xl transition-all duration-200 ${
+                            className={`px-3 py-2 rounded-xl origin-left transition-[transform,opacity,background-color] duration-200 ${
                               lyrics.is_synced ? 'cursor-pointer' : ''
                             } ${
                               !lyrics.is_synced
                                 ? 'text-base text-dark-on-surface/90 leading-relaxed'
                                 : isActive
-                                ? 'text-xl font-display font-extrabold text-dark-on-surface bg-accent/15 border border-accent/25'
+                                ? 'text-lg font-title font-bold text-dark-on-surface bg-accent/15 border border-accent/25 scale-[1.02]'
                                 : isPast
-                                ? 'text-base font-medium text-dark-on-surface/45 hover:text-dark-on-surface/75'
-                                : 'text-base font-medium text-dark-on-surface/30 hover:text-dark-on-surface/65'
+                                ? 'text-lg font-title font-medium text-dark-on-surface/45 hover:text-dark-on-surface/75'
+                                : 'text-lg font-title font-medium text-dark-on-surface/30 hover:text-dark-on-surface/65'
                             }`}
                           >
                             {line.text}

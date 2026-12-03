@@ -14,6 +14,7 @@ import {
   Mic2,
   ListMusic,
   Sliders,
+  Maximize2,
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
@@ -27,6 +28,7 @@ export function PlayerBar() {
   const sideDrawer = useWindowStore((s) => s.sideDrawer);
   const setSideDrawer = useWindowStore((s) => s.setSideDrawer);
   const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
+  const setZenStageOpen = useWindowStore((s) => s.setZenStageOpen);
   const setEqOpen = useEqualizerStore((s) => s.setModalOpen);
   const eqEnabled = useEqualizerStore((s) => s.enabled);
 
@@ -326,6 +328,15 @@ export function PlayerBar() {
               {qualityTag}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={() => setZenStageOpen(true)}
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.06] spring-press cursor-pointer shrink-0"
+            title="Живое ядро (полноэкранный Zen-режим)"
+          >
+            <Maximize2 size={14} />
+          </button>
 
           <button
             type="button"

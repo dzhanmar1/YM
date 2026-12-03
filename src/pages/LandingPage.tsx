@@ -20,6 +20,7 @@ import {
   Headphones,
   ArrowLeft,
   ChevronRight,
+  Maximize2,
 } from 'lucide-react';
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
@@ -30,6 +31,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { TrackItemRow } from '../components/TrackItemRow';
 import { ArtistLinks } from '../components/ArtistLinks';
 import { WaveVisualizerOrb } from '../components/WaveVisualizerOrb';
+import { WeeklyStatsCard } from '../components/WeeklyStatsCard';
 import type { LandingData, PersonalPlaylist } from '../types';
 import { formatCoverUrl } from '../types';
 import { triggerHaptic } from '../utils/haptics';
@@ -70,6 +72,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
   const setWaveSettingsOpen = useWindowStore((s) => s.setWaveSettingsOpen);
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
   const setYearRecapOpen = useWindowStore((s) => s.setYearRecapOpen);
+  const setZenStageOpen = useWindowStore((s) => s.setZenStageOpen);
 
   const updateStatus = useUpdaterStore((s) => s.status);
   const updateInfo = useUpdaterStore((s) => s.updateInfo);
@@ -384,6 +387,18 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
 
           {/* 1. Open Dynamic Wave Stage */}
           <section aria-label="Живая Волна" className="relative flex flex-col items-center text-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setZenStageOpen(true);
+              }}
+              aria-label="Открыть Живое ядро на весь экран"
+              className="absolute right-0 top-1 z-10 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] font-semibold text-white/80 hover:text-white spring-press"
+            >
+              <Maximize2 size={12} className="text-accent" />
+              <span>Zen</span>
+            </button>
             <WaveVisualizerOrb
               onTogglePlay={handleWaveMainToggle}
               isPlaying={isPlaying}
@@ -442,7 +457,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             className="rounded-2xl p-4 border border-white/[0.12] flex items-center justify-between gap-3 cursor-pointer spring-press shadow-xl"
             style={{
               background:
-                'linear-gradient(135deg, rgba(255, 59, 92, 0.24), rgba(124, 58, 237, 0.22) 55%, rgba(24, 27, 36, 0.9))',
+                'linear-gradient(135deg, rgba(var(--accent-rgb), 0.24), rgba(124, 58, 237, 0.22) 55%, rgba(24, 27, 36, 0.9))',
             }}
           >
             <div className="min-w-0">
@@ -475,6 +490,9 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               </span>
             </div>
           </section>
+
+          {/* 1c. Local Weekly Stats Bento Card */}
+          <WeeklyStatsCard compact={true} />
 
           {/* 2. Bento Mixes ("Собрано для вас") */}
           <section className="flex flex-col gap-gutter-md" aria-labelledby="bento-mixes-title">
@@ -753,32 +771,6 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
           </div>
         ) : (
           <div className="space-y-9">
-            {/* Update Available Strip */}
-            {updateStatus === 'available' && updateInfo && (
-              <div className="glass-surface rounded-2xl px-4 py-3 border border-accent/45 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-8 h-8 rounded-xl bg-accent text-white flex items-center justify-center shrink-0">
-                    <Download size={15} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">
-                      Доступно обновление YM v{updateInfo.latest_version}
-                    </div>
-                    <div className="text-xs text-muted truncate">
-                      Нажмите, чтобы посмотреть список изменений и обновиться
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openWhatsNew('update')}
-                  className="px-4 py-2 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold spring-press cursor-pointer shrink-0"
-                >
-                  Что нового и обновить
-                </button>
-              </div>
-            )}
-
             {/* HERO: Моя Волна (Glass Stage + Living Console) */}
             <section className="bg-[#151822]/92 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_18px_44px_-14px_rgba(0,0,0,0.72)] rounded-3xl p-6 lg:p-8 flex flex-col md:flex-row items-center justify-between gap-6 lg:gap-10 relative overflow-hidden">
               <div
@@ -829,8 +821,17 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 {renderWaveConsole(false)}
               </div>
 
-              {/* Acoustic Fluid Orb */}
+              {/* Acoustic Fluid Orb + Zen Stage trigger */}
               <div className="w-56 h-56 lg:w-64 lg:h-64 shrink-0 relative flex items-center justify-center z-10 overflow-visible">
+                <button
+                  type="button"
+                  onClick={() => setZenStageOpen(true)}
+                  title="Открыть Живое ядро на весь экран"
+                  className="absolute -top-1 -right-1 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[11px] font-semibold text-white/80 hover:text-white spring-press cursor-pointer"
+                >
+                  <Maximize2 size={11} className="text-accent" />
+                  <span>Zen</span>
+                </button>
                 <WaveVisualizerOrb
                   onTogglePlay={handleWaveMainToggle}
                   isPlaying={isPlaying}
@@ -844,7 +845,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               className="rounded-2xl p-5 border border-white/[0.12] flex flex-wrap items-center justify-between gap-4 cursor-pointer hover:border-accent/60 spring-press shadow-xl"
               style={{
                 background:
-                  'linear-gradient(135deg, rgba(255, 59, 92, 0.2), rgba(124, 58, 237, 0.16) 50%, rgba(24, 27, 36, 0.88))',
+                  'linear-gradient(135deg, rgba(var(--accent-rgb), 0.2), rgba(124, 58, 237, 0.16) 50%, rgba(24, 27, 36, 0.88))',
               }}
             >
               <div className="flex items-center gap-4 min-w-0">
@@ -881,6 +882,9 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 </span>
               </div>
             </section>
+
+            {/* Local Weekly Listening Stats */}
+            <WeeklyStatsCard />
 
             {/* Personal Playlists Adaptive Grid */}
             {personalPlaylists.length > 0 && (

@@ -9,7 +9,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        'accent': '#FF3B5C',
+        'accent': 'rgb(var(--accent-rgb) / <alpha-value>)',
+        'accent-hover': 'color-mix(in srgb, rgb(var(--accent-rgb)) 84%, white)',
         'muted': '#9EA3B8',
         'light-primary': '#BA0035',
         'light-on-primary': '#FFFFFF',

@@ -4,6 +4,18 @@ import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 import { ViewMode, SceneMode, AudioQuality } from '../types';
 import { setAudioQuality as apiSetQuality, getAudioQuality as apiGetQuality } from '../api';
 
+export type CrossfadeDuration = 0 | 3 | 5 | 8;
+
+function readSavedCrossfade(): CrossfadeDuration {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const val = Number(localStorage.getItem('ym_crossfade_seconds') || '0');
+    return val === 3 || val === 5 || val === 8 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
 interface WindowState {
   viewMode: ViewMode;
   alwaysOnTop: boolean;
@@ -14,6 +26,7 @@ interface WindowState {
   waveSettingsOpen: boolean;
   studioPlayerOpen: boolean;
   nowPlayingOpen: boolean;
+  zenStageOpen: boolean;
   sideDrawer: 'lyrics' | 'queue' | 'history' | null;
   settingsOpen: boolean;
   yearRecapOpen: boolean;
@@ -21,6 +34,11 @@ interface WindowState {
   redWatchEnabled: boolean;
   hapticsEnabled: boolean;
   sidebarCollapsed: boolean;
+  dynamicAccentEnabled: boolean;
+  crossfadeSeconds: CrossfadeDuration;
+  normalizeVolume: boolean;
+  discordRpcEnabled: boolean;
+  discordClientId: string;
 
   setViewMode: (mode: ViewMode) => Promise<void>;
   setAlwaysOnTop: (always: boolean) => Promise<void>;
@@ -31,6 +49,7 @@ interface WindowState {
   setWaveSettingsOpen: (open: boolean) => void;
   setStudioPlayerOpen: (open: boolean) => void;
   setNowPlayingOpen: (open: boolean) => void;
+  setZenStageOpen: (open: boolean) => void;
   setSideDrawer: (drawer: 'lyrics' | 'queue' | 'history' | null) => void;
   setSettingsOpen: (open: boolean) => void;
   setYearRecapOpen: (open: boolean) => void;
@@ -38,6 +57,11 @@ interface WindowState {
   setRedWatchEnabled: (enabled: boolean) => void;
   setHapticsEnabled: (enabled: boolean) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+  setDynamicAccentEnabled: (enabled: boolean) => void;
+  setCrossfadeSeconds: (seconds: CrossfadeDuration) => void;
+  setNormalizeVolume: (enabled: boolean) => void;
+  setDiscordRpcEnabled: (enabled: boolean) => void;
+  setDiscordClientId: (id: string) => void;
   initWindow: () => Promise<void>;
 }
 
@@ -51,6 +75,7 @@ export const useWindowStore = create<WindowState>((set, get) => ({
   waveSettingsOpen: false,
   studioPlayerOpen: false,
   nowPlayingOpen: false,
+  zenStageOpen: false,
   sideDrawer: null,
   settingsOpen: false,
   yearRecapOpen: false,
@@ -58,6 +83,7 @@ export const useWindowStore = create<WindowState>((set, get) => ({
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setYearRecapOpen: (yearRecapOpen) => set({ yearRecapOpen }),
   setNowPlayingOpen: (nowPlayingOpen) => set({ nowPlayingOpen, studioPlayerOpen: nowPlayingOpen }),
+  setZenStageOpen: (zenStageOpen) => set({ zenStageOpen }),
   closeToTray: typeof window !== 'undefined' ? localStorage.getItem('ym_close_to_tray') !== 'false' : true,
   setCloseToTray: (closeToTray: boolean) => {
     try {
@@ -85,6 +111,46 @@ export const useWindowStore = create<WindowState>((set, get) => ({
       localStorage.setItem('ym_sidebar_collapsed', String(sidebarCollapsed));
     } catch {}
     set({ sidebarCollapsed });
+  },
+  dynamicAccentEnabled:
+    typeof window !== 'undefined' ? localStorage.getItem('ym_dynamic_accent_enabled') !== 'false' : true,
+  setDynamicAccentEnabled: (dynamicAccentEnabled: boolean) => {
+    try {
+      localStorage.setItem('ym_dynamic_accent_enabled', String(dynamicAccentEnabled));
+    } catch {}
+    set({ dynamicAccentEnabled });
+  },
+  crossfadeSeconds: readSavedCrossfade(),
+  setCrossfadeSeconds: (crossfadeSeconds: CrossfadeDuration) => {
+    try {
+      localStorage.setItem('ym_crossfade_seconds', String(crossfadeSeconds));
+    } catch {}
+    set({ crossfadeSeconds });
+  },
+  normalizeVolume:
+    typeof window !== 'undefined' ? localStorage.getItem('ym_normalize_volume') === 'true' : false,
+  setNormalizeVolume: (normalizeVolume: boolean) => {
+    try {
+      localStorage.setItem('ym_normalize_volume', String(normalizeVolume));
+    } catch {}
+    set({ normalizeVolume });
+  },
+  discordRpcEnabled:
+    typeof window !== 'undefined' ? localStorage.getItem('ym_discord_rpc_enabled') === 'true' : false,
+  setDiscordRpcEnabled: (discordRpcEnabled: boolean) => {
+    try {
+      localStorage.setItem('ym_discord_rpc_enabled', String(discordRpcEnabled));
+    } catch {}
+    set({ discordRpcEnabled });
+  },
+  discordClientId:
+    typeof window !== 'undefined' ? localStorage.getItem('ym_discord_client_id') || '' : '',
+  setDiscordClientId: (discordClientId: string) => {
+    const clean = discordClientId.trim();
+    try {
+      localStorage.setItem('ym_discord_client_id', clean);
+    } catch {}
+    set({ discordClientId: clean });
   },
 
   setViewMode: async (mode: ViewMode) => {

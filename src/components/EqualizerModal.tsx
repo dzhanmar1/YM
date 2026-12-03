@@ -95,6 +95,9 @@ export const EqualizerModal: React.FC = () => {
         const barW = w / numBars - 1.5;
         const fStep = Math.max(1, Math.floor((freq.length || 1) / numBars));
 
+        const accentRgb =
+          getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim() ||
+          '255, 59, 92';
         for (let i = 0; i < numBars; i++) {
           const val = freq.length > 0 ? (freq[Math.min(freq.length - 1, i * fStep)] || 0) / 255 : 0;
           const barH = val * h * 0.88;
@@ -102,12 +105,12 @@ export const EqualizerModal: React.FC = () => {
           const y = h - barH;
 
           // Subtle neon ambient bar
-          ctx.fillStyle = `rgba(255, 59, 92, ${0.06 + val * 0.32})`;
+          ctx.fillStyle = `rgba(${accentRgb}, ${0.06 + val * 0.32})`;
           ctx.fillRect(x, y, barW, barH);
 
           // Bright peak cap
           if (barH > 2) {
-            ctx.fillStyle = `rgba(255, 59, 92, ${0.45 + val * 0.55})`;
+            ctx.fillStyle = `rgba(${accentRgb}, ${0.45 + val * 0.55})`;
             ctx.fillRect(x, y, barW, 2);
           }
         }
@@ -261,11 +264,11 @@ export const EqualizerModal: React.FC = () => {
             preserveAspectRatio="none"
             className="absolute inset-0 pointer-events-none"
           >
-            <path d={fillD} fill="rgba(255, 59, 92, 0.15)" />
+            <path d={fillD} style={{ fill: 'rgba(var(--accent-rgb), 0.16)' }} />
             <path
               d={pathD}
               fill="none"
-              stroke={enabled ? '#FF3B5C' : '#555555'}
+              style={{ stroke: enabled ? 'var(--accent)' : '#555555' }}
               strokeWidth={2.5}
             />
           </svg>
@@ -317,7 +320,7 @@ export const EqualizerModal: React.FC = () => {
                 style={{
                   writingMode: 'vertical-lr',
                   direction: 'rtl',
-                  accentColor: '#FF3B5C',
+                  accentColor: 'var(--accent)',
                 }}
                 className="h-24 sm:h-28 w-4 cursor-pointer disabled:opacity-40"
               />
@@ -355,7 +358,7 @@ export const EqualizerModal: React.FC = () => {
                     style={{
                       writingMode: 'vertical-lr',
                       direction: 'rtl',
-                      accentColor: '#FF3B5C',
+                      accentColor: 'var(--accent)',
                     }}
                     className="h-24 sm:h-28 w-4 cursor-pointer disabled:opacity-40"
                   />

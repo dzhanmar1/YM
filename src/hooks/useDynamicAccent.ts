@@ -1,13 +1,19 @@
 import { useEffect } from 'react';
 import { formatCoverUrl } from '../types';
-import { applyCssPalette, extractPaletteFromCover } from '../utils/colorExtractor';
+import { applyCssPalette, DEFAULT_PALETTE, extractPaletteFromCover } from '../utils/colorExtractor';
 
 /**
- * Keeps root CSS variables (--dynamic-accent, --dynamic-accent-rgb, --dynamic-glow)
- * synchronized with the dominant hue of the currently playing cover art.
+ * Keeps root CSS variables (--accent-rgb, --accent, --dynamic-accent*)
+ * synchronized with the dominant hue of the currently playing cover art,
+ * or reverts cleanly to the signature crimson accent when disabled.
  */
-export function useDynamicAccent(coverUri?: string | null): void {
+export function useDynamicAccent(coverUri?: string | null, enabled = true): void {
   useEffect(() => {
+    if (!enabled) {
+      applyCssPalette(DEFAULT_PALETTE);
+      return;
+    }
+
     let cancelled = false;
     const url = coverUri ? formatCoverUrl(coverUri, '100x100') : null;
 
@@ -20,5 +26,5 @@ export function useDynamicAccent(coverUri?: string | null): void {
     return () => {
       cancelled = true;
     };
-  }, [coverUri]);
+  }, [coverUri, enabled]);
 }

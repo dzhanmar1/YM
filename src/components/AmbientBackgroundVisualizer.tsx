@@ -109,14 +109,18 @@ export function AmbientBackgroundVisualizer({
       const trebleVal = smoothTrebleRef.current;
       const t = phaseRef.current;
 
-      // Center Blob: Aura v2 Crimson Pulse (#FF3B5C)
+      // Center Blob: Unified Dynamic Accent Pulse
+      const accentRgb =
+        (typeof document !== 'undefined'
+          ? getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim()
+          : '') || '255, 59, 92';
       const cx1 = w * 0.38 + Math.cos(t * 1.1) * (w * 0.12);
       const cy1 = h * 0.45 + Math.sin(t * 0.9) * (h * 0.12);
       const r1 = Math.min(w, h) * (0.35 + bassVal * 0.45);
 
       const grad1 = ctx.createRadialGradient(cx1, cy1, 0, cx1, cy1, Math.max(1, r1));
-      grad1.addColorStop(0, `rgba(255, 59, 92, ${0.42 + bassVal * 0.36})`);
-      grad1.addColorStop(0.5, `rgba(180, 26, 70, ${0.22 + bassVal * 0.22})`);
+      grad1.addColorStop(0, `rgba(${accentRgb}, ${0.42 + bassVal * 0.36})`);
+      grad1.addColorStop(0.5, `rgba(${accentRgb}, ${0.18 + bassVal * 0.18})`);
       grad1.addColorStop(1, 'rgba(16, 19, 28, 0)');
 
       ctx.fillStyle = grad1;

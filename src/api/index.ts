@@ -7,6 +7,8 @@ import type {
   AuthStatus,
   CacheStats,
   CustomWaveOptions,
+  ExternalAlbumMeta,
+  ExternalArtistMeta,
   LandingData,
   LikedTrackRef,
   Playlist,
@@ -258,4 +260,59 @@ export async function checkGithubRelease(): Promise<AppUpdateInfo> {
 export async function downloadReleaseAsset(url: string, assetName: string): Promise<string> {
   if (!isTauri()) throw new Error('Desktop only');
   return invoke('cmd_download_release_asset', { url, assetName });
+}
+
+// External Metadata (MusicBrainz + Wikipedia)
+export async function getArtistExternalMeta(name: string): Promise<ExternalArtistMeta> {
+  if (!isTauri()) return web.getArtistExternalMeta(name);
+  try {
+    return await invoke('cmd_get_artist_meta', { name });
+  } catch {
+    return { found: false, ended: false, tags: [] };
+  }
+}
+
+export async function getAlbumExternalMeta(
+  title: string,
+  artist: string
+): Promise<ExternalAlbumMeta> {
+  if (!isTauri()) return web.getAlbumExternalMeta(title, artist);
+  try {
+    return await invoke('cmd_get_album_meta', { title, artist });
+  } catch {
+    return { found: false, tags: [] };
+  }
+}
+
+// Discord Rich Presence (Desktop only)
+export async function discordRpcUpdate(params: {
+  clientId: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string;
+  isPlaying: boolean;
+  positionSec: number;
+  durationSec: number;
+}): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('cmd_discord_rpc_update', {
+      clientId: params.clientId,
+      title: params.title,
+      artist: params.artist,
+      album: params.album,
+      coverUrl: params.coverUrl,
+      isPlaying: params.isPlaying,
+      positionSec: params.positionSec,
+      durationSec: params.durationSec,
+    });
+  } catch {}
+}
+
+export async function discordRpcClear(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('cmd_discord_rpc_clear');
+  } catch {}
 }

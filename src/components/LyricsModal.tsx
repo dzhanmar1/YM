@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, Disc, Quote, Mic2, Radio, Check, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Play, Pause, Disc, Quote, Mic2, Radio, Check, Loader2, Minus, Plus, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useLyricsStore } from '../store/lyricsStore';
 import { formatCoverUrl } from '../types';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
 import { triggerHaptic } from '../utils/haptics';
+import { getCurrentAudioTime } from '../utils/audioBridge';
 
 interface LyricsModalProps {
   onBackToPlayer?: () => void;
@@ -19,20 +20,39 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
   const lyrics = useLyricsStore((s) => s.lyrics);
   const lyricsLoading = useLyricsStore((s) => s.isLoading);
   const activeLineIndex = useLyricsStore((s) => s.activeLineIndex);
+  const syncOffsetMs = useLyricsStore((s) => s.syncOffsetMs);
+  const setSyncOffsetMs = useLyricsStore((s) => s.setSyncOffsetMs);
   const [copied, setCopied] = useState(false);
 
   const activeLineRef = useRef<HTMLLIElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto-scroll to active line
+  // High-frequency audio clock polling (60ms) so iOS/PWA never lags behind Safari's throttled timeupdate
   useEffect(() => {
-    if (activeLineRef.current && scrollContainerRef.current) {
-      activeLineRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      });
-    }
+    if (!isPlaying || !lyrics?.is_synced) return;
+    const syncOnce = () => {
+      const t = getCurrentAudioTime();
+      if (t !== null && Number.isFinite(t)) {
+        useLyricsStore.getState().updateActiveLine(t * 1000);
+      }
+    };
+    syncOnce();
+    const timer = window.setInterval(syncOnce, 60);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, lyrics?.is_synced]);
+
+  // Center active line using container.scrollTo instead of scrollIntoView (eliminates Safari backdrop artifacts)
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    const el = activeLineRef.current;
+    if (!container || !el) return;
+
+    const targetTop = Math.max(
+      0,
+      el.offsetTop - container.clientHeight * 0.42 + el.clientHeight * 0.5
+    );
+    container.scrollTo({ top: targetTop, behavior: 'smooth' });
   }, [activeLineIndex]);
 
   const coverUrl = currentTrack?.cover_uri
@@ -71,11 +91,11 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
 
       <div
         ref={sheetRef}
-        className="relative z-10 h-[94%] w-full max-w-lg mx-auto flex flex-col justify-between overflow-hidden rounded-t-3xl bg-[#10131C]/92 backdrop-blur-2xl border-t border-white/[0.12] text-dark-on-surface antialiased select-none overscroll-contain shadow-2xl animate-sheet-up"
+        className="relative z-10 h-[94%] w-full max-w-lg mx-auto flex flex-col justify-between overflow-hidden rounded-t-3xl bg-[#10131C]/95 border-t border-white/[0.12] text-dark-on-surface antialiased select-none overscroll-contain shadow-2xl animate-sheet-up"
         style={{ willChange: 'transform' }}
       >
         {/* Minimal Context Header */}
-        <header className="sticky top-0 z-20 bg-[#10131C]/80 backdrop-blur-md px-page-margin pt-3 pb-gutter-md flex flex-col gap-gutter-md border-b border-white/[0.08] shrink-0">
+        <header className="sticky top-0 z-20 bg-[#10131C]/90 backdrop-blur-md px-page-margin pt-3 pb-gutter-md flex flex-col gap-gutter-sm border-b border-white/[0.08] shrink-0">
           <div className="flex justify-center">
             <button
               type="button"
@@ -113,11 +133,50 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
               </div>
             </div>
 
-            <Radio size={18} className="shrink-0 animate-pulse" style={{ color: 'var(--dynamic-accent)' }} />
+            {lyrics?.is_synced ? (
+              <div className="flex items-center gap-1 rounded-full bg-white/[0.06] border border-white/[0.08] px-1.5 py-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setSyncOffsetMs(syncOffsetMs - 200);
+                  }}
+                  title="Замедлить текст (-0.2с)"
+                  className="w-5 h-5 rounded-full flex items-center justify-center text-white/70 hover:text-white"
+                >
+                  <Minus size={11} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setSyncOffsetMs(220);
+                  }}
+                  title="Сбросить тайминг текста"
+                  className="font-mono text-[10px] text-white/85 px-1 tabular-nums inline-flex items-center gap-1"
+                >
+                  <span>{syncOffsetMs >= 0 ? `+${(syncOffsetMs / 1000).toFixed(1)}` : (syncOffsetMs / 1000).toFixed(1)}с</span>
+                  {syncOffsetMs !== 220 && <RotateCcw size={9} className="text-accent" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setSyncOffsetMs(syncOffsetMs + 200);
+                  }}
+                  title="Ускорить текст (+0.2с)"
+                  className="w-5 h-5 rounded-full flex items-center justify-center text-white/70 hover:text-white"
+                >
+                  <Plus size={11} />
+                </button>
+              </div>
+            ) : (
+              <Radio size={18} className="shrink-0 animate-pulse text-accent" />
+            )}
           </div>
         </header>
 
-        {/* Expressive Kinetic Lyrics Stream */}
+        {/* Smooth GPU-Composited Lyrics Stream */}
         <main
           ref={scrollContainerRef}
           className="relative z-10 flex-1 px-page-margin overflow-y-auto no-scrollbar"
@@ -128,18 +187,19 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
               <span className="font-mono text-xs uppercase tracking-wider">Загружаем текст...</span>
             </div>
           ) : lyrics && lyrics.lines && lyrics.lines.length > 0 ? (
-            <div className={lyrics.is_synced ? 'py-[20vh]' : 'py-8'}>
+            <div className={lyrics.is_synced ? 'py-[18vh]' : 'py-8'}>
               {!lyrics.is_synced && (
                 <div className="mb-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] font-medium text-white/75">
                   <span>Текст без синхронизации</span>
                 </div>
               )}
-              <ul className="flex flex-col gap-6">
+              <ul className="flex flex-col gap-5">
                 {lyrics.lines.map((line, idx) => {
                   const isActive = lyrics.is_synced && idx === activeLineIndex;
+                  const isPast = lyrics.is_synced && idx < activeLineIndex;
                   return (
                     <li
-                      key={idx}
+                      key={`${line.time_ms}-${idx}`}
                       ref={isActive ? activeLineRef : null}
                       onClick={() => {
                         if (lyrics.is_synced && line.time_ms !== undefined) {
@@ -147,33 +207,32 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
                           seek(line.time_ms / 1000);
                         }
                       }}
-                      className={`transition-all duration-state-change ${
+                      className={`origin-left transition-[transform,opacity] duration-200 ease-out ${
                         lyrics.is_synced ? 'cursor-pointer' : ''
                       } ${
                         !lyrics.is_synced
                           ? 'opacity-95'
                           : isActive
-                          ? 'py-1.5 opacity-100'
-                          : 'opacity-55 hover:opacity-95'
+                          ? 'opacity-100 scale-[1.03]'
+                          : isPast
+                          ? 'opacity-45 hover:opacity-85 scale-100'
+                          : 'opacity-55 hover:opacity-90 scale-100'
                       }`}
                     >
                       <p
                         className={
                           !lyrics.is_synced
-                            ? 'font-body text-lg leading-relaxed text-white text-pretty font-normal'
-                            : isActive
-                            ? 'font-display text-display-lg-mobile text-white text-balance font-bold tracking-tight'
-                            : 'font-body text-headline-md text-white/60 text-pretty font-normal'
+                            ? 'font-body text-[17px] leading-relaxed text-white font-normal'
+                            : 'font-title text-[21px] leading-[1.35] text-white font-bold tracking-tight'
                         }
                       >
                         {line.text}
                       </p>
                       {isActive && (
                         <span
-                          className="inline-block mt-2 w-16 h-1 rounded-full"
+                          className="inline-block mt-1.5 w-14 h-[3px] rounded-full bg-accent"
                           style={{
-                            backgroundColor: 'var(--dynamic-accent)',
-                            boxShadow: '0 0 12px rgba(var(--dynamic-accent-rgb), 0.7)',
+                            boxShadow: '0 0 12px rgba(var(--accent-rgb), 0.7)',
                           }}
                         />
                       )}
@@ -237,7 +296,7 @@ export function LyricsModal({ onBackToPlayer }: LyricsModalProps) {
                 copied ? 'text-accent border-accent/50' : 'text-white border-white/[0.08] hover:bg-white/[0.1]'
               }`}
             >
-              {copied ? <Check size={17} /> : <Quote size={17} style={{ color: 'var(--dynamic-accent)' }} />}
+              {copied ? <Check size={17} /> : <Quote size={17} className="text-accent" />}
               <span className="font-prosto text-label-md tracking-wide">{copied ? 'Скопировано!' : 'Цитата'}</span>
             </button>
           </div>

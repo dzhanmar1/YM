@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Loader2, WifiOff, Download, X } from 'lucide-react';
+import { Loader2, WifiOff } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { PlayerBar } from './components/PlayerBar';
@@ -13,6 +13,7 @@ import { WaveSettingsModal } from './components/WaveSettingsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { WhatsNewModal } from './components/WhatsNewModal';
 import { YearRecapModal } from './components/YearRecapModal';
+import { ZenStageModal } from './components/ZenStageModal';
 import { BottomNav } from './components/mobile/BottomNav';
 import { MobileMiniPlayer } from './components/mobile/MobileMiniPlayer';
 import { LandingPage } from './pages/LandingPage';
@@ -37,7 +38,8 @@ import { useRedWatchBridge } from './hooks/useRedWatchBridge';
 export function App() {
   const isMobile = useIsMobile();
   const currentTrackCover = usePlayerStore((s) => s.currentTrack?.cover_uri);
-  useDynamicAccent(currentTrackCover);
+  const dynamicAccentEnabled = useWindowStore((s) => s.dynamicAccentEnabled);
+  useDynamicAccent(currentTrackCover, dynamicAccentEnabled);
   useKeyboardShortcuts();
   useRedWatchBridge();
 
@@ -55,6 +57,8 @@ export function App() {
 
   const nowPlayingOpen = useWindowStore((s) => s.nowPlayingOpen);
   const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
+  const zenStageOpen = useWindowStore((s) => s.zenStageOpen);
+  const setZenStageOpen = useWindowStore((s) => s.setZenStageOpen);
   const settingsOpen = useWindowStore((s) => s.settingsOpen);
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
   const waveSettingsOpen = useWindowStore((s) => s.waveSettingsOpen);
@@ -67,12 +71,6 @@ export function App() {
   const setRootTab = useNavigationStore((s) => s.setRootTab);
   const goBack = useNavigationStore((s) => s.goBack);
   const goForward = useNavigationStore((s) => s.goForward);
-
-  const updateStatus = useUpdaterStore((s) => s.status);
-  const updateInfo = useUpdaterStore((s) => s.updateInfo);
-  const bannerDismissed = useUpdaterStore((s) => s.bannerDismissed);
-  const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
-  const dismissBanner = useUpdaterStore((s) => s.dismissBanner);
 
   const currentTab: 'landing' | 'collection' | 'search' =
     activeRootTab === 'collection' || activeRootTab === 'search' ? activeRootTab : 'landing';
@@ -203,6 +201,11 @@ export function App() {
       }
 
       if (e.key === 'Escape' || e.key === 'Back' || (e as any).keyCode === 27) {
+        if (zenStageOpen) {
+          e.preventDefault();
+          setZenStageOpen(false);
+          return;
+        }
         if (nowPlayingOpen) {
           e.preventDefault();
           setNowPlayingOpen(false);
@@ -229,10 +232,12 @@ export function App() {
       }
     },
     [
+      zenStageOpen,
       nowPlayingOpen,
       settingsOpen,
       waveSettingsOpen,
       eqOpen,
+      setZenStageOpen,
       setNowPlayingOpen,
       setSettingsOpen,
       setWaveSettingsOpen,
@@ -345,35 +350,6 @@ export function App() {
         </div>
       )}
 
-      {/* Desktop Update Available Banner */}
-      {!isMobile && isTauri() && updateStatus === 'available' && updateInfo && !bannerDismissed && (
-        <div className="bg-accent/15 border-b border-accent/35 px-4 py-1.5 text-xs flex items-center justify-between shrink-0 relative z-20">
-          <div className="flex items-center gap-2 text-dark-on-surface">
-            <Download size={14} className="text-accent" />
-            <span>
-              Доступна новая версия <strong>YM Desktop {updateInfo.latest_version}</strong>
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openWhatsNew('update')}
-              className="px-3 py-1 rounded-md bg-accent hover:bg-accent-hover text-white font-semibold transition-colors cursor-pointer"
-            >
-              Подробнее и обновить
-            </button>
-            <button
-              type="button"
-              onClick={dismissBanner}
-              aria-label="Скрыть уведомление об обновлении"
-              className="p-1 text-dark-on-surface-variant hover:text-dark-on-surface cursor-pointer"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* WORKSPACE SHELL: Desktop Left Sidebar + Main Viewport */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative z-10">
         {!isMobile && (
@@ -481,6 +457,7 @@ export function App() {
       <WaveSettingsModal />
       <WhatsNewModal />
       <YearRecapModal />
+      <ZenStageModal />
     </div>
   );
 }

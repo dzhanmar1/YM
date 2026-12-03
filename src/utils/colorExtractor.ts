@@ -2,15 +2,34 @@ export interface DynamicPalette {
   accent: string;
   rgb: string;
   glow: string;
+  normalizedRgb: [number, number, number];
 }
 
-const DEFAULT_PALETTE: DynamicPalette = {
-  accent: '#FF3B5C',
+export const DEFAULT_PALETTE: DynamicPalette = {
+  accent: 'rgb(255, 59, 92)',
   rgb: '255, 59, 92',
   glow: 'rgba(255, 59, 92, 0.26)',
+  normalizedRgb: [1.0, 59 / 255, 92 / 255],
 };
 
 const paletteCache = new Map<string, DynamicPalette>();
+let currentPalette: DynamicPalette = DEFAULT_PALETTE;
+const accentListeners = new Set<(palette: DynamicPalette) => void>();
+
+export function getCurrentAccentRgb(): [number, number, number] {
+  return currentPalette.normalizedRgb;
+}
+
+export function getCurrentPalette(): DynamicPalette {
+  return currentPalette;
+}
+
+export function subscribeAccentColor(cb: (palette: DynamicPalette) => void): () => void {
+  accentListeners.add(cb);
+  return () => {
+    accentListeners.delete(cb);
+  };
+}
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
@@ -69,14 +88,15 @@ function clampPaletteColor(r: number, g: number, b: number): DynamicPalette {
   if (s < 0.14) {
     return DEFAULT_PALETTE;
   }
-  const clampedS = Math.min(0.82, Math.max(0.56, s));
+  const clampedS = Math.min(0.84, Math.max(0.58, s));
   const clampedL = Math.min(0.62, Math.max(0.5, l));
   const [nr, ng, nb] = hslToRgb(h, clampedS, clampedL);
   const rgb = `${nr}, ${ng}, ${nb}`;
   return {
     accent: `rgb(${rgb})`,
     rgb,
-    glow: `rgba(${rgb}, 0.25)`,
+    glow: `rgba(${rgb}, 0.26)`,
+    normalizedRgb: [nr / 255, ng / 255, nb / 255],
   };
 }
 
@@ -157,9 +177,19 @@ export function extractPaletteFromCover(coverUrl?: string | null): Promise<Dynam
 }
 
 export function applyCssPalette(palette: DynamicPalette): void {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement.style;
-  root.setProperty('--dynamic-accent', palette.accent);
-  root.setProperty('--dynamic-accent-rgb', palette.rgb);
-  root.setProperty('--dynamic-glow', palette.glow);
+  currentPalette = palette;
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement.style;
+    root.setProperty('--accent-rgb', palette.rgb);
+    root.setProperty('--accent', palette.accent);
+    root.setProperty('--accent-glow', palette.glow);
+    root.setProperty('--dynamic-accent-rgb', palette.rgb);
+    root.setProperty('--dynamic-accent', palette.accent);
+    root.setProperty('--dynamic-glow', palette.glow);
+  }
+  accentListeners.forEach((cb) => {
+    try {
+      cb(palette);
+    } catch {}
+  });
 }

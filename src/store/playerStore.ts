@@ -49,6 +49,7 @@ interface PlayerState {
     isWavePlay?: boolean,
     sourceName?: string
   ) => Promise<void>;
+  advanceTrackForCrossfade: (track: TrackItem, index: number, resolvedStreamUrl: string) => void;
   setQueue: (queue: TrackItem[], index?: number, sourceName?: string) => void;
   warmNeighborTracks: () => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
@@ -263,6 +264,79 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
             const fresh = nextStation.tracks.filter((t) => !existingIds.has(t.id));
             if (fresh.length > 0) {
               const updatedQueue = [...currentQueue, ...fresh];
+              set({
+                queue: updatedQueue,
+                waveBatchId: nextStation.batch_id,
+              });
+              savePlayerState({
+                queue: updatedQueue,
+                queueIndex: get().queueIndex,
+                currentTrack: get().currentTrack,
+              });
+              get().warmNeighborTracks();
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  },
+
+  advanceTrackForCrossfade: (track: TrackItem, index: number, resolvedStreamUrl: string) => {
+    const reqId = ++latestPlayRequestId;
+    const currentHistory = get().history;
+    const updatedHistory = [track, ...currentHistory.filter((t) => t.id !== track.id)].slice(0, 100);
+    const { waveMode, waveStationId, waveBatchId, playbackSource } = get();
+
+    if (waveMode && waveStationId && waveBatchId) {
+      api
+        .sendRotorFeedback(waveStationId, waveBatchId, track.id, track.album_id, 'trackStarted')
+        .catch(() => {});
+    }
+
+    set({
+      currentTrack: track,
+      queueIndex: index,
+      streamUrl: resolvedStreamUrl,
+      history: updatedHistory,
+      streamMeta: null,
+      isPlaying: true,
+      isLoading: false,
+      currentTime: 0,
+    });
+
+    savePlayerState({
+      currentTrack: track,
+      queueIndex: index,
+      history: updatedHistory,
+      playbackSource,
+    });
+
+    api
+      .getStreamInfo(track.id)
+      .then((info) => {
+        if (reqId === latestPlayRequestId) {
+          set({ streamMeta: info });
+        }
+      })
+      .catch(() => {});
+
+    useLyricsStore
+      .getState()
+      .loadLyrics(track.id, track.title, track.artists?.[0], Math.round(track.duration_ms / 1000));
+
+    get().warmNeighborTracks();
+
+    const activeQueue = get().queue;
+    if (waveMode && activeQueue.length - index <= 3 && waveStationId) {
+      api
+        .getStationTracks(waveStationId, track.id)
+        .then((nextStation) => {
+          if (nextStation.tracks && nextStation.tracks.length > 0) {
+            const curQueue = get().queue;
+            const existingIds = new Set(curQueue.map((t) => t.id));
+            const fresh = nextStation.tracks.filter((t) => !existingIds.has(t.id));
+            if (fresh.length > 0) {
+              const updatedQueue = [...curQueue, ...fresh];
               set({
                 queue: updatedQueue,
                 waveBatchId: nextStation.batch_id,

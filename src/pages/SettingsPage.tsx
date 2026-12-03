@@ -16,6 +16,9 @@ import {
   ExternalLink,
   Loader2,
   Vibrate,
+  Palette,
+  AudioWaveform,
+  MessageSquare,
 } from 'lucide-react';
 import * as api from '../api';
 import { triggerHaptic } from '../utils/haptics';
@@ -44,6 +47,16 @@ export function SettingsPage() {
   const setRedWatchEnabled = useWindowStore((s) => s.setRedWatchEnabled);
   const hapticsEnabled = useWindowStore((s) => s.hapticsEnabled);
   const setHapticsEnabled = useWindowStore((s) => s.setHapticsEnabled);
+  const dynamicAccentEnabled = useWindowStore((s) => s.dynamicAccentEnabled);
+  const setDynamicAccentEnabled = useWindowStore((s) => s.setDynamicAccentEnabled);
+  const crossfadeSeconds = useWindowStore((s) => s.crossfadeSeconds);
+  const setCrossfadeSeconds = useWindowStore((s) => s.setCrossfadeSeconds);
+  const normalizeVolume = useWindowStore((s) => s.normalizeVolume);
+  const setNormalizeVolume = useWindowStore((s) => s.setNormalizeVolume);
+  const discordRpcEnabled = useWindowStore((s) => s.discordRpcEnabled);
+  const setDiscordRpcEnabled = useWindowStore((s) => s.setDiscordRpcEnabled);
+  const discordClientId = useWindowStore((s) => s.discordClientId);
+  const setDiscordClientId = useWindowStore((s) => s.setDiscordClientId);
 
   const setEqModalOpen = useEqualizerStore((s) => s.setModalOpen);
 
@@ -419,6 +432,188 @@ export function SettingsPage() {
             </div>
           </section>
         </>
+      )}
+
+      {/* Appearance & Dynamic Accent Section */}
+      <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <Palette size={16} className="text-accent" />
+          <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+            Внешний вид
+          </h2>
+        </div>
+
+        <div
+          onClick={() => {
+            const next = !dynamicAccentEnabled;
+            setDynamicAccentEnabled(next);
+            triggerHaptic('selection');
+          }}
+          className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className="w-4 h-4 rounded-full shrink-0 border border-white/25 transition-colors duration-300"
+              style={{
+                backgroundColor: 'var(--accent)',
+                boxShadow: '0 0 12px rgba(var(--accent-rgb), 0.55)',
+              }}
+            />
+            <div className="min-w-0">
+              <span className="font-title text-title-sm text-dark-on-surface">
+                Динамический акцент из обложки
+              </span>
+              <p className="font-body text-label-xs text-muted mt-0.5">
+                Подстраивает единый акцентный цвет всего приложения и ядра под обложку текущего трека (при выключении используется фирменный малиновый цвет)
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+              dynamicAccentEnabled ? 'bg-accent' : 'bg-dark-surface-container-highest'
+            }`}
+          >
+            <div
+              className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                dynamicAccentEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Sound & Transitions Section (Crossfade + Loudness Normalization) */}
+      <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+        <div className="flex items-center gap-2">
+          <AudioWaveform size={16} className="text-accent" />
+          <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+            Звук и переходы
+          </h2>
+        </div>
+
+        <div className="p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 flex flex-col gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span className="font-title text-title-sm text-dark-on-surface">
+                Плавный кроссфейд между треками
+              </span>
+              <p className="font-body text-label-xs text-muted mt-0.5">
+                Плавное перетекание треков в конце воспроизведения (на iOS Safari используется одиночный fade для стабильности экрана блокировки)
+              </p>
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-xl bg-dark-surface-container border border-dark-outline-variant/50 gap-1 shrink-0 self-start sm:self-center">
+              {([0, 3, 5, 8] as const).map((sec) => {
+                const active = crossfadeSeconds === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setCrossfadeSeconds(sec);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold transition-all cursor-pointer ${
+                      active
+                        ? 'bg-accent text-white shadow-sm'
+                        : 'text-muted hover:text-dark-on-surface'
+                    }`}
+                  >
+                    {sec === 0 ? 'Выкл' : `${sec}с`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div
+          onClick={() => {
+            const next = !normalizeVolume;
+            setNormalizeVolume(next);
+            triggerHaptic('selection');
+          }}
+          className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+        >
+          <div className="min-w-0">
+            <span className="font-title text-title-sm text-dark-on-surface">
+              Выравнивание громкости (LUFS)
+            </span>
+            <p className="font-body text-label-xs text-muted mt-0.5">
+              Мягкий динамический компрессор сглаживает резкие перепады громкости между тихими и громкими треками
+            </p>
+          </div>
+
+          <div
+            className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+              normalizeVolume ? 'bg-accent' : 'bg-dark-surface-container-highest'
+            }`}
+          >
+            <div
+              className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                normalizeVolume ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Desktop Discord Rich Presence Section */}
+      {isTauri() && (
+        <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+          <div className="flex items-center gap-2">
+            <MessageSquare size={16} className="text-accent" />
+            <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+              Discord Rich Presence
+            </h2>
+          </div>
+
+          <div
+            onClick={() => setDiscordRpcEnabled(!discordRpcEnabled)}
+            className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer"
+          >
+            <div className="min-w-0">
+              <span className="font-title text-title-sm text-dark-on-surface">
+                Показывать текущий трек в профиле Discord
+              </span>
+              <p className="font-body text-label-xs text-muted mt-0.5">
+                Локальное IPC-подключение к запущенному Discord Desktop (без токенов)
+              </p>
+            </div>
+
+            <div
+              className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+                discordRpcEnabled ? 'bg-accent' : 'bg-dark-surface-container-highest'
+              }`}
+            >
+              <div
+                className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                  discordRpcEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </div>
+          </div>
+
+          {discordRpcEnabled && (
+            <div className="flex flex-col gap-1.5 px-1">
+              <label
+                htmlFor="discord-app-id"
+                className="font-label text-label-xs text-muted"
+              >
+                Application ID из Discord Developer Portal (укажите ID созданного приложения «YM» для показа статуса)
+              </label>
+              <input
+                id="discord-app-id"
+                type="text"
+                value={discordClientId}
+                onChange={(e) => setDiscordClientId(e.target.value)}
+                placeholder="Например: 1234567890123456789"
+                className="w-full px-3 py-2 rounded-lg bg-dark-surface-container border border-dark-outline-variant text-xs font-mono text-dark-on-surface placeholder:text-muted/50 focus:outline-none focus:border-accent"
+              />
+            </div>
+          )}
+        </section>
       )}
 
       {/* Haptics & Feel Section (Mobile PWA) */}

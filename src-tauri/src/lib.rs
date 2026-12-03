@@ -2,6 +2,7 @@ mod audio_device;
 mod auth;
 mod commands;
 mod db;
+mod discord_rpc;
 mod http;
 mod library;
 mod lyrics;
@@ -177,6 +178,11 @@ pub fn run() {
             cmd_resize_mini_anchored,
             cmd_restore_main,
             cmd_update_tray_tooltip,
+            // Discord Rich Presence & External Metadata
+            cmd_discord_rpc_update,
+            cmd_discord_rpc_clear,
+            cmd_get_artist_meta,
+            cmd_get_album_meta,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
