@@ -39,6 +39,7 @@ export function AudioEngine() {
   const analyserRef = useRef<AnalyserNode | null>(null);
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
   const makeupGainRef = useRef<GainNode | null>(null);
+  const masterGainRef = useRef<GainNode | null>(null);
 
   const isGraphInitialized = useRef(false);
   const isEqChainConnected = useRef(false);
@@ -250,10 +251,20 @@ export function AudioEngine() {
       filtersRef.current = filters;
 
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.8;
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.42;
+      analyser.minDecibels = -85;
+      analyser.maxDecibels = -16;
       analyserRef.current = analyser;
       audioVisualizer.init(analyser);
+
+      // Post-analyser master volume gain so the visualizer receives full-scale signal
+      // regardless of the app volume slider (fixes sluggish orb at low Windows/app volume).
+      const playerState = usePlayerStore.getState();
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(playerState.isMuted ? 0 : playerState.volume, ctx.currentTime);
+      masterGain.connect(ctx.destination);
+      masterGainRef.current = masterGain;
 
       // Loudness Compressor + Makeup Gain (optional LUFS normalization)
       const compressor = ctx.createDynamicsCompressor();
@@ -287,12 +298,16 @@ export function AudioEngine() {
 
       if (needsNorm) {
         analyser.connect(compressor);
-        makeup.connect(ctx.destination);
+        makeup.connect(masterGain);
         isCompressorConnected.current = true;
       } else {
-        analyser.connect(ctx.destination);
+        analyser.connect(masterGain);
         isCompressorConnected.current = false;
       }
+
+      // Keep HTMLMediaElement decks at unity gain once routed through Web Audio masterGain
+      audio0.volume = 1.0;
+      audio1.volume = 1.0;
 
       isGraphInitialized.current = true;
     } catch (err) {
@@ -456,19 +471,22 @@ export function AudioEngine() {
       } catch {}
     }
 
+    const outputNode = masterGainRef.current || ctx.destination;
     if (compressor && makeup) {
       if (normalizeVolume && !isCompressorConnected.current) {
+        try { analyser.disconnect(outputNode); } catch {}
         try { analyser.disconnect(ctx.destination); } catch {}
         try {
           analyser.connect(compressor);
-          makeup.connect(ctx.destination);
+          makeup.connect(outputNode);
           isCompressorConnected.current = true;
         } catch {}
       } else if (!normalizeVolume && isCompressorConnected.current) {
         try { analyser.disconnect(compressor); } catch {}
+        try { makeup.disconnect(outputNode); } catch {}
         try { makeup.disconnect(ctx.destination); } catch {}
         try {
-          analyser.connect(ctx.destination);
+          analyser.connect(outputNode);
           isCompressorConnected.current = false;
         } catch {}
       }
@@ -603,11 +621,17 @@ export function AudioEngine() {
     }
   }, [isPlaying, setPlaying, fadeIn, fadeOut, getActiveAudio, getStandbyAudio]);
 
-  // 6. Volume & Mute synchronization on both decks
+  // 6. Volume & Mute synchronization on both decks (or post-analyser masterGain when Web Audio active)
   useEffect(() => {
     const effective = isMuted ? 0 : volume;
-    if (audioRef.current) audioRef.current.volume = effective;
-    if (secondaryAudioRef.current) secondaryAudioRef.current.volume = effective;
+    if (isGraphInitialized.current && masterGainRef.current && audioCtxRef.current) {
+      masterGainRef.current.gain.setTargetAtTime(effective, audioCtxRef.current.currentTime, 0.015);
+      if (audioRef.current) audioRef.current.volume = 1.0;
+      if (secondaryAudioRef.current) secondaryAudioRef.current.volume = 1.0;
+    } else {
+      if (audioRef.current) audioRef.current.volume = effective;
+      if (secondaryAudioRef.current) secondaryAudioRef.current.volume = effective;
+    }
   }, [volume, isMuted]);
 
   const lastTimeEmitRef = useRef(0);

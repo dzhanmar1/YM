@@ -938,7 +938,7 @@ function ImmersiveNowPlayingContent() {
           </header>
 
           {/* DESKTOP 2-COLUMN STUDIO STAGE */}
-          <div className="relative flex-1 min-h-0 grid grid-cols-[minmax(340px,430px)_minmax(380px,1fr)] gap-10 xl:gap-14 px-10 xl:px-14 pt-2 pb-8 z-10 overflow-hidden max-w-[1380px] mx-auto w-full items-center">
+          <div className="relative flex-1 min-h-0 grid grid-cols-[minmax(360px,460px)_minmax(420px,1fr)] gap-10 lg:gap-12 xl:grid-cols-[minmax(420px,540px)_minmax(500px,1fr)] xl:gap-20 2xl:gap-24 px-10 xl:px-16 pt-2 pb-8 z-10 overflow-hidden max-w-[1640px] mx-auto w-full items-center">
             {/* LEFT COLUMN: Sculpted Cover Stage + Meta + Transport */}
             <div className="flex flex-col items-center w-full max-h-full justify-center">
               {/* Illuminated Cover Art */}
@@ -952,7 +952,7 @@ function ImmersiveNowPlayingContent() {
                   }}
                 />
                 <div
-                  className={`glass-panel w-[min(350px,41vh)] aspect-square rounded-[26px] p-1.5 relative overflow-hidden transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  className={`glass-panel w-[min(360px,42vh)] lg:w-[min(400px,45vh)] xl:w-[min(460px,49vh)] aspect-square rounded-[26px] p-1.5 relative overflow-hidden transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     isPlaying ? 'scale-100 opacity-100' : 'scale-[0.95] opacity-90'
                   }`}
                 >
@@ -977,10 +977,10 @@ function ImmersiveNowPlayingContent() {
               </div>
 
               {/* Track Title, Artists, Album & Like */}
-              <div className="w-full max-w-[390px] flex items-center justify-between gap-3 mb-4">
+              <div className="w-full max-w-[390px] xl:max-w-[460px] flex items-center justify-between gap-3 mb-4">
                 <div className="min-w-0 flex-1">
                   <div
-                    className="font-display text-xl xl:text-[22px] font-extrabold text-white truncate tracking-tight leading-snug"
+                    className="font-display text-xl xl:text-[25px] font-extrabold text-white truncate tracking-tight leading-snug"
                     title={currentTrack?.title}
                   >
                     {currentTrack?.title || 'Музыка не воспроизводится'}
@@ -1035,7 +1035,7 @@ function ImmersiveNowPlayingContent() {
               </div>
 
               {/* Interactive Scrubber with Hover Time Pill */}
-              <div className="w-full max-w-[390px] mb-5">
+              <div className="w-full max-w-[390px] xl:max-w-[460px] mb-5">
                 <div
                   ref={scrubberRef}
                   onMouseDown={handleScrubberMouseDown}
@@ -1286,7 +1286,7 @@ function ImmersiveNowPlayingContent() {
                       <span className="text-xs font-mono tracking-wider">ЗАГРУЖАЕМ ТЕКСТ...</span>
                     </div>
                   ) : lyrics && lyrics.lines && lyrics.lines.length > 0 ? (
-                    <div className={lyrics.is_synced ? 'py-[18vh] space-y-5' : 'py-2 space-y-3.5'}>
+                    <div className={lyrics.is_synced ? 'py-[18vh] space-y-5 xl:space-y-6' : 'py-2 space-y-3.5'}>
                       {lyrics.lines.map((line, idx) => {
                         const isActive = lyrics.is_synced && idx === activeLineIndex;
                         const isNear = lyrics.is_synced && Math.abs(idx - activeLineIndex) === 1;
@@ -1312,10 +1312,10 @@ function ImmersiveNowPlayingContent() {
                             <p
                               className={
                                 !lyrics.is_synced
-                                  ? 'font-body text-[17px] text-white/90'
+                                  ? 'font-body text-[17px] xl:text-[19px] text-white/90'
                                   : isActive
-                                  ? 'font-title text-2xl xl:text-[26px] font-extrabold text-white leading-snug tracking-tight'
-                                  : 'font-title text-lg xl:text-xl font-semibold text-white leading-snug tracking-tight'
+                                  ? 'font-title text-2xl xl:text-[30px] 2xl:text-[32px] font-extrabold text-white leading-snug tracking-tight'
+                                  : 'font-title text-lg xl:text-[22px] font-semibold text-white leading-snug tracking-tight'
                               }
                               style={
                                 isActive

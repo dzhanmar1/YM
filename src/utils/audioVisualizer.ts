@@ -55,8 +55,8 @@ class AudioVisualizerService {
     let trebleSum = 0;
     let peak = 0;
 
-    const bassEnd = Math.min(12, len);
-    const midEnd = Math.min(60, len);
+    const bassEnd = Math.min(len, Math.max(8, Math.round(len * 0.045)));
+    const midEnd = Math.min(len, Math.max(bassEnd + 1, Math.round(len * 0.24)));
 
     if (len > 0) {
       for (let i = 0; i < len; i++) {

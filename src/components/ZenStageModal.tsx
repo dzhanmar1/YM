@@ -9,11 +9,14 @@ import {
   Disc,
   Radio,
   Mic2,
+  Sparkles,
+  Flame,
+  Waves,
 } from 'lucide-react';
 import { useWindowStore } from '../store/windowStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLyricsStore } from '../store/lyricsStore';
-import { WaveVisualizerOrb } from './WaveVisualizerOrb';
+import { WaveVisualizerOrb, type OrbVibeOverride, type OrbVibeState } from './WaveVisualizerOrb';
 import { formatCoverUrl } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 import { getCurrentAudioTime } from '../utils/audioBridge';
@@ -44,6 +47,8 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showLyrics, setShowLyrics] = useState(true);
   const [heartPop, setHeartPop] = useState(false);
+  const [vibeOverride, setVibeOverride] = useState<OrbVibeOverride>('auto');
+  const [detectedVibe, setDetectedVibe] = useState<OrbVibeState>('calm');
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const isDismissingRef = useRef(false);
@@ -179,6 +184,24 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
   const activeWords = activeLine ? activeLine.text.trim().split(/\s+/) : [];
   const useWordStagger = activeWords.length > 0 && activeWords.length <= 16;
 
+  const vibeStateLabel =
+    vibeOverride === 'rave'
+      ? 'Рейв'
+      : vibeOverride === 'chill'
+      ? 'Чилл'
+      : detectedVibe === 'drop'
+      ? 'ДРОП'
+      : detectedVibe === 'drive'
+      ? 'Драйв'
+      : detectedVibe === 'groove'
+      ? 'Ритм'
+      : 'Спокойствие';
+
+  const cycleVibeOverride = () => {
+    triggerHaptic('selection');
+    setVibeOverride((prev) => (prev === 'auto' ? 'rave' : prev === 'rave' ? 'chill' : 'auto'));
+  };
+
   const handleOrbToggle = () => {
     triggerHaptic('light');
     if (!currentTrack && !isPlaying) {
@@ -210,13 +233,49 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
         }`}
       >
         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.08] border border-white/[0.12] backdrop-blur-md">
-          <Radio size={13} className="text-accent animate-pulse" />
+          <Radio size={13} className={detectedVibe === 'drop' || vibeOverride === 'rave' ? 'text-accent animate-ping' : 'text-accent animate-pulse'} />
           <span className="font-label text-xs font-semibold text-white/95">
             {waveMode ? 'Живое Ядро · Волна' : `Живое Ядро · ${playbackSource || 'YM'}`}
+          </span>
+          <span className="text-white/30">·</span>
+          <span
+            className={`font-label text-[11px] font-bold ${
+              detectedVibe === 'drop' || vibeOverride === 'rave'
+                ? 'text-accent'
+                : vibeOverride === 'chill'
+                ? 'text-cyan-300'
+                : 'text-white/75'
+            }`}
+          >
+            {vibeStateLabel}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={cycleVibeOverride}
+            title="Режим энергии: Авто / Рейв / Чилл"
+            className={`min-h-[38px] px-3 py-1.5 rounded-full inline-flex items-center gap-1.5 border text-xs font-semibold spring-press cursor-pointer backdrop-blur-md ${
+              vibeOverride === 'rave'
+                ? 'bg-accent/25 border-accent/55 text-white shadow-[0_0_16px_rgba(var(--accent-rgb),0.35)]'
+                : vibeOverride === 'chill'
+                ? 'bg-cyan-400/15 border-cyan-300/40 text-cyan-100'
+                : 'bg-white/[0.08] border-white/[0.12] text-white/85 hover:text-white'
+            }`}
+          >
+            {vibeOverride === 'rave' ? (
+              <Flame size={14} className="text-accent" />
+            ) : vibeOverride === 'chill' ? (
+              <Waves size={14} className="text-cyan-300" />
+            ) : (
+              <Sparkles size={14} className="text-accent" />
+            )}
+            <span>
+              {vibeOverride === 'auto' ? 'Авто' : vibeOverride === 'rave' ? 'Рейв' : 'Чилл'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -252,14 +311,14 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
 
       {/* Center Stage: Fullscreen Nebula Background + Interactive 3D Orb + Kinetic Lyrics */}
       <main
-        className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-5 gap-3 sm:gap-5"
+        className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-5 lg:px-10 gap-3 sm:gap-5 lg:gap-6"
         onClick={() => setControlsVisible((v) => !v)}
       >
         <div
           className={`w-full transition-[max-width] duration-300 ${
             hasSyncedLyrics
-              ? 'max-w-[min(300px,64vw)] sm:max-w-[min(440px,44vh)]'
-              : 'max-w-[min(420px,76vw)] sm:max-w-[min(500px,52vh)]'
+              ? 'max-w-[min(320px,68vw)] sm:max-w-[min(460px,46vh)] lg:max-w-[min(560px,52vh)] xl:max-w-[min(640px,56vh)]'
+              : 'max-w-[min(420px,78vw)] sm:max-w-[min(540px,56vh)] lg:max-w-[min(660px,64vh)] xl:max-w-[min(740px,68vh)]'
           }`}
           onClick={(e) => e.stopPropagation()}
         >
@@ -268,26 +327,28 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
             isPlaying={isPlaying}
             hideCenterButton={true}
             showAmbientBackground={true}
+            vibeOverride={vibeOverride}
+            onVibeStateChange={setDetectedVibe}
             className="max-w-full"
           />
         </div>
 
         {/* Animated 3-Line Kinetic Lyrics Cinema & Track Medallion */}
-        <div className="relative z-20 max-w-2xl w-full flex flex-col items-center text-center gap-3 pointer-events-none">
+        <div className="relative z-20 max-w-2xl lg:max-w-4xl xl:max-w-5xl w-full flex flex-col items-center text-center gap-3 lg:gap-4 pointer-events-none">
           {hasSyncedLyrics && activeLine && (
-            <div className="w-full min-h-[104px] sm:min-h-[124px] flex flex-col items-center justify-center gap-1.5 px-2">
+            <div className="w-full min-h-[104px] sm:min-h-[124px] lg:min-h-[146px] flex flex-col items-center justify-center gap-1.5 lg:gap-2.5 px-2">
               <p
-                className="font-title text-xs sm:text-sm text-white/35 line-clamp-1 transition-opacity duration-300 min-h-[18px]"
+                className="font-title text-xs sm:text-sm lg:text-base xl:text-lg text-white/35 line-clamp-1 transition-opacity duration-300 min-h-[18px]"
               >
                 {prevLineText || '\u00A0'}
               </p>
 
               <div
                 key={`zen-line-${activeLineIndex}`}
-                className="animate-zen-lyric-enter flex flex-col items-center gap-2 max-w-full"
+                className="animate-zen-lyric-enter flex flex-col items-center gap-2 lg:gap-3 max-w-full"
               >
                 <p
-                  className="font-title text-lg sm:text-2xl font-extrabold text-white leading-snug tracking-tight"
+                  className="font-title text-xl sm:text-3xl lg:text-4xl xl:text-[42px] font-extrabold text-white leading-snug tracking-tight"
                   style={{
                     textShadow:
                       '0 0 28px rgba(var(--accent-rgb), 0.55), 0 4px 20px rgba(0, 0, 0, 0.85)',
@@ -308,7 +369,7 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
                     : activeLine.text}
                 </p>
 
-                <div className="w-24 sm:w-32 h-[2px] rounded-full bg-white/[0.12] overflow-hidden">
+                <div className="w-24 sm:w-32 lg:w-44 h-[2px] lg:h-[3px] rounded-full bg-white/[0.12] overflow-hidden">
                   <div
                     key={`zen-prog-${activeLineIndex}`}
                     className="h-full w-full rounded-full bg-accent animate-zen-progress"
@@ -322,7 +383,7 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
               </div>
 
               <p
-                className="font-title text-xs sm:text-sm text-white/45 line-clamp-1 transition-opacity duration-300 min-h-[18px]"
+                className="font-title text-xs sm:text-sm lg:text-base xl:text-lg text-white/45 line-clamp-1 transition-opacity duration-300 min-h-[18px]"
               >
                 {nextLine?.text || '\u00A0'}
               </p>
@@ -330,19 +391,19 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
           )}
 
           {currentTrack && (
-            <div className="inline-flex items-center gap-3 px-4 py-2 rounded-full glass-surface border border-white/[0.1] max-w-full">
-              <div className="w-8 h-8 rounded-full overflow-hidden bg-dark-surface-container border border-white/15 shrink-0 flex items-center justify-center">
+            <div className="inline-flex items-center gap-3 lg:gap-3.5 px-4 lg:px-5 py-2 lg:py-2.5 rounded-full glass-surface border border-white/[0.1] max-w-full">
+              <div className="w-8 h-8 lg:w-10 lg:h-10 rounded-full overflow-hidden bg-dark-surface-container border border-white/15 shrink-0 flex items-center justify-center">
                 {coverUrl ? (
                   <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
                 ) : (
-                  <Disc size={15} className="text-accent" />
+                  <Disc size={16} className="text-accent" />
                 )}
               </div>
               <div className="min-w-0 text-left">
-                <div className="font-title text-xs sm:text-sm font-bold text-white truncate max-w-[210px] sm:max-w-xs">
+                <div className="font-title text-xs sm:text-sm lg:text-base font-bold text-white truncate max-w-[210px] sm:max-w-xs lg:max-w-md">
                   {currentTrack.title}
                 </div>
-                <div className="text-[11px] text-white/65 truncate max-w-[210px] sm:max-w-xs">
+                <div className="text-[11px] lg:text-xs text-white/65 truncate max-w-[210px] sm:max-w-xs lg:max-w-md">
                   {currentTrack.artists.join(', ')}
                 </div>
               </div>
@@ -357,7 +418,7 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
           controlsVisible ? 'opacity-100' : 'opacity-65 hover:opacity-100'
         }`}
       >
-        <div className="inline-flex items-center gap-3 sm:gap-4 px-5 py-2.5 rounded-full glass-surface border border-white/[0.12]">
+        <div className="inline-flex items-center gap-3 sm:gap-4 lg:gap-5 px-5 lg:px-7 py-2.5 lg:py-3 rounded-full glass-surface border border-white/[0.12]">
           <button
             type="button"
             onClick={() => {
@@ -365,7 +426,7 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
               playPrev();
             }}
             aria-label="Предыдущий трек"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-white/80 hover:text-white spring-press cursor-pointer"
+            className="w-9 h-9 lg:w-10 lg:h-10 rounded-full flex items-center justify-center text-white/80 hover:text-white spring-press cursor-pointer"
           >
             <SkipBack size={19} fill="currentColor" />
           </button>
@@ -374,7 +435,7 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
             type="button"
             onClick={handleOrbToggle}
             aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
-            className="w-12 h-12 rounded-full bg-accent text-white flex items-center justify-center shadow-[0_6px_22px_rgba(var(--accent-rgb),0.55)] spring-press cursor-pointer"
+            className="w-12 h-12 lg:w-14 lg:h-14 rounded-full bg-accent text-white flex items-center justify-center shadow-[0_6px_22px_rgba(var(--accent-rgb),0.55)] spring-press cursor-pointer"
           >
             {isPlaying ? (
               <Pause size={21} fill="currentColor" />

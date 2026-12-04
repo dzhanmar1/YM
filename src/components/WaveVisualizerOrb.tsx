@@ -5,6 +5,9 @@ import { useWindowStore } from '../store/windowStore';
 import { getCurrentOrbColors, subscribeAccentColor, type OrbColorSet } from '../utils/colorExtractor';
 import { triggerHaptic } from '../utils/haptics';
 
+export type OrbVibeState = 'calm' | 'groove' | 'drive' | 'drop';
+export type OrbVibeOverride = 'auto' | 'chill' | 'rave';
+
 export interface WaveVisualizerOrbProps {
   onTogglePlay: () => void;
   isPlaying: boolean;
@@ -14,6 +17,10 @@ export interface WaveVisualizerOrbProps {
   showAmbientBackground?: boolean;
   /** Override max container sizing (e.g. larger orb in Zen Stage) */
   className?: string;
+  /** Force vibe intensity mode in Zen Mode ('auto' | 'chill' | 'rave') */
+  vibeOverride?: OrbVibeOverride;
+  /** Emits smoothed detected vibe state changes for subtle HUD feedback */
+  onVibeStateChange?: (vibe: OrbVibeState) => void;
 }
 
 type RGB = [number, number, number];
@@ -25,11 +32,11 @@ interface AuraPalette {
   c3: RGB;
 }
 
-const SUB_GAIN = 1.00;
-const MID_GAIN = 1.45;
-const HIGH_GAIN = 2.15;
+const SUB_GAIN = 1.28;
+const MID_GAIN = 1.55;
+const HIGH_GAIN = 2.25;
 const KICK_GATE_MULT = 1.00;
-const DROP_GLOW_BOOST = 1.00;
+const DROP_GLOW_BOOST = 1.15;
 
 const PALETTES: Record<string, AuraPalette> = {
   active:            { c1: [1.00, 0.23, 0.36], c2: [0.47, 0.16, 0.79], c3: [1.00, 0.48, 0.24] },
@@ -50,13 +57,13 @@ const CHARACTER_SHAPES: Record<string, ShapeWeights> = {
 };
 
 const BAND_RANGES: ReadonlyArray<[number, number]> = [
-  [0, 2], [2, 4], [4, 6], [6, 9],
-  [9, 13], [13, 18], [18, 24], [24, 31],
-  [31, 39], [39, 48], [48, 58], [58, 69],
-  [69, 81], [81, 94], [94, 108], [108, 124],
+  [0, 3], [3, 6], [6, 10], [10, 15],
+  [15, 21], [21, 29], [29, 39], [39, 51],
+  [51, 65], [65, 81], [81, 100], [100, 122],
+  [122, 147], [147, 175], [175, 206], [206, 240],
 ];
 
-const PARTICLE_COUNT = 156;
+const PARTICLE_COUNT = 220;
 const HISTORY_LEN = 36;
 
 function blendPalettes(a: AuraPalette, b: AuraPalette, t: number): AuraPalette {
@@ -87,10 +94,14 @@ uniform vec2  u_orbCenter;
 uniform float u_bgPhase;
 uniform float u_subBass;
 uniform float u_mid;
+uniform float u_vocal;
 uniform float u_treble;
 uniform float u_kick;
 uniform float u_snare;
 uniform float u_drop;
+uniform float u_intensity;
+uniform float u_raveEnergy;
+uniform float u_calmBlend;
 uniform float u_switchFlash;
 uniform vec2  u_pointer;
 uniform float u_hover;
@@ -133,77 +144,85 @@ void main() {
   vec2 p = vec2(v_uv.x * aspect, v_uv.y);
   vec2 center = vec2(u_orbCenter.x * aspect, u_orbCenter.y);
   vec2 dVec = p - center;
-  vec2 pPar = p - u_pointer * u_hover * 0.06;
+  vec2 pPar = p - u_pointer * u_hover * 0.08;
   float dist = length(dVec);
+  float rayAng = atan(dVec.y, dVec.x);
 
-  // Deep space #10131C surface
+  // Deep cosmic slate base (#10131C)
   vec3 col = vec3(0.0627, 0.0745, 0.1098);
 
-  // Flowing cosmic FBM nebula clouds
-  float n1 = fbm2(pPar * 1.15 + vec2(u_bgPhase * 0.06, u_bgPhase * 0.035));
-  float n2 = fbm2(pPar * 1.78 + vec2(n1 * 0.88) + vec2(-u_bgPhase * 0.045, u_bgPhase * 0.055));
+  // Dynamic swirling 3-octave cosmic aurora across full monitor
+  vec2 drift1 = vec2(u_bgPhase * (0.075 + u_raveEnergy * 0.09), sin(u_bgPhase * 0.14) * 0.14);
+  vec2 drift2 = vec2(-u_bgPhase * (0.055 + u_raveEnergy * 0.07), cos(u_bgPhase * 0.11) * 0.16);
+  float n1 = fbm2(pPar * 0.92 + drift1);
+  float n2 = fbm2(pPar * 1.48 + vec2(n1 * (0.95 + u_raveEnergy * 0.45)) + drift2);
 
-  vec3 cloudCol = mix(u_col2, u_col1, smoothstep(0.22, 0.78, n2));
-  cloudCol = mix(cloudCol, u_col3, 0.30 * smoothstep(0.45, 0.92, n1));
+  vec3 cloudCol = mix(u_col2, u_col1, smoothstep(0.18, 0.82, n2));
+  cloudCol = mix(cloudCol, u_col3, (0.28 + u_raveEnergy * 0.18) * smoothstep(0.42, 0.94, n1));
 
-  float dropClamped = clamp(u_drop + u_switchFlash * 0.45, 0.0, 1.45);
-  float nebulaMask = exp(-dist * (1.28 - min(dropClamped, 1.15) * 0.58));
-  float calmNebula = 0.055 + n2 * 0.085 + u_mid * 0.065;
-  float dropNebula = dropClamped * (0.36 + n2 * 0.30) + u_subBass * (0.20 + n1 * 0.16);
-  col += cloudCol * (calmNebula + dropNebula) * nebulaMask;
+  float dropClamped = clamp(u_drop + u_switchFlash * 0.55, 0.0, 1.45);
+  float falloff = mix(1.02, 0.42, clamp(dropClamped * 0.55 + u_raveEnergy * 0.45, 0.0, 1.0));
+  float nebulaMask = exp(-dist * falloff);
+  float calmNebula = (0.075 + n2 * 0.12 + u_mid * 0.085 + u_vocal * 0.07) * mix(1.0, 0.85, u_calmBlend);
+  float raveNebula = dropClamped * (0.32 + n2 * 0.28) + u_subBass * (0.22 + n1 * 0.18) + u_raveEnergy * (0.18 + n1 * 0.14);
+  col += cloudCol * (calmNebula + raveNebula) * nebulaMask;
 
-  // Signature Anamorphic Spark boosted cleanly by Snare/Clap transients
-  float sparkStretchX = 0.42 - min(dropClamped, 1.15) * 0.16 - u_subBass * 0.06 - u_snare * 0.07;
-  float sparkPinchY   = 3.40 - min(dropClamped, 1.15) * 0.75 - u_subBass * 0.35;
-  vec2 anamMain = dVec * vec2(max(0.18, sparkStretchX), max(1.9, sparkPinchY));
-  float sparkStreak = exp(-dot(anamMain, anamMain) * (2.55 - min(dropClamped, 1.1) * 0.95));
+  // Rotating volumetric god-rays (replaces static straight horizontal stripe)
+  float rayPhase = u_bgPhase * (0.16 + u_raveEnergy * 0.36);
+  float raysA = pow(max(0.0, cos(rayAng * 4.0 + rayPhase + n1 * 0.72)), 4.6);
+  float raysB = pow(max(0.0, cos(rayAng * 6.0 - rayPhase * 0.78 + n2 * 0.58)), 6.5);
+  float rays = (raysA * 0.58 + raysB * 0.42) * exp(-dist * (0.78 - u_raveEnergy * 0.32));
+  float rayEnergy = 0.055 + u_vocal * 0.16 + u_mid * 0.12 + u_raveEnergy * 0.28 + u_snare * 0.22 + u_kick * 0.18;
+  col += mix(u_col2, u_col3, 0.52) * rays * rayEnergy;
 
-  vec2 anamRazor = dVec * vec2(max(0.22, sparkStretchX * 1.15), 6.2 - min(dropClamped, 1.0) * 1.2);
-  float sparkRazor = exp(-dot(anamRazor, anamRazor) * 2.2);
+  // Soft adaptive breath horizon flare (scales smoothly on snares & drops)
+  float horizonPinch = mix(2.2, 1.45, u_raveEnergy) - min(dropClamped, 1.0) * 0.35;
+  vec2 flareUV = dVec * vec2(0.32 - u_snare * 0.06, horizonPinch);
+  float flare = exp(-dot(flareUV, flareUV) * (2.25 - u_raveEnergy * 0.75)) * (0.75 + 0.25 * sin(rayAng * 2.0 + rayPhase));
+  col += mix(u_col1, u_col3, 0.45) * flare * (0.045 + u_subBass * 0.16 + dropClamped * 0.24 + u_snare * 0.24 + u_kick * 0.12);
 
-  vec2 crossVert = dVec * vec2(3.1 - u_subBass * 0.45, 0.74 - min(dropClamped, 1.0) * 0.18);
-  float sparkCross = exp(-dot(crossVert, crossVert) * 3.1);
-
-  float cs = 0.9239, sn = 0.3827;
-  vec2 dDiag = vec2(dVec.x * cs - dVec.y * sn, dVec.x * sn + dVec.y * cs);
-  vec2 anamDiag = dDiag * vec2(0.85, 4.6);
-  float sparkDiag = exp(-dot(anamDiag, anamDiag) * 2.9) * 0.42;
-
-  vec3 sparkCol = mix(u_col1, u_col3, 0.38 + 0.18 * sin(u_bgPhase * 0.6));
-  vec3 sparkDeep = mix(u_col2, u_col1, 0.62);
-
-  float sparkEnergy = 0.075 + u_subBass * 0.24 + dropClamped * 0.34 + u_kick * 0.14 + u_snare * 0.24;
-  col += sparkDeep * sparkStreak * sparkEnergy * 1.08;
-  col += sparkCol  * sparkRazor  * (0.045 + u_subBass * 0.15 + dropClamped * 0.24 + u_treble * 0.08 + u_snare * 0.22);
-  col += mix(u_col2, u_col3, 0.48) * (sparkCross + sparkDiag) * (0.032 + u_mid * 0.075 + u_subBass * 0.11 + dropClamped * 0.16);
-
-  // Kick shock-ripples across nebula
+  // Fullscreen Kick Shockwaves radiating to viewport corners
   for (int i = 0; i < 4; i++) {
     float age = u_shocks[i].x;
     float str = u_shocks[i].y;
     if (age > 0.0 && age < 1.0) {
-      float prog = 1.0 - pow(1.0 - age, 2.0);
-      float waveR = 0.32 + prog * 1.85;
-      float band = exp(-pow((dist - waveR) / (0.14 + prog * 0.22), 2.0));
-      float env = smoothstep(0.0, 0.08, age) * pow(1.0 - age, 2.1);
-      col += mix(u_col2, u_col1, 0.65) * band * env * str * (0.055 + dropClamped * 0.11) * (0.6 + 0.55 * n2);
+      float prog = 1.0 - pow(1.0 - age, 2.05);
+      float waveR = 0.24 + prog * 2.55;
+      float band = exp(-pow((dist - waveR) / (0.14 + prog * 0.26), 2.0));
+      float env = smoothstep(0.0, 0.06, age) * pow(1.0 - age, 1.9);
+      col += mix(u_col1, u_col3, 0.38 + prog * 0.35) * band * env * str * (0.075 + u_raveEnergy * 0.16 + dropClamped * 0.12) * (0.65 + 0.45 * n2);
     }
   }
 
-  // Deep-space twinkling stars boosted by treble
-  vec2 starCoord = (pPar + vec2(u_bgPhase * 0.007, 0.0)) * 34.0;
-  vec2 starCell = floor(starCoord);
-  vec2 starLocal = fract(starCoord) - 0.5;
-  float rnd = hash21(starCell);
-  if (rnd > 0.985) {
-    float twinkle = 0.45 + 0.55 * sin(u_bgPhase * 2.2 + rnd * 120.0);
-    float star = smoothstep(0.16, 0.0, length(starLocal)) * twinkle * (0.28 + u_treble * 0.26);
-    col += mix(vec3(0.84, 0.90, 1.0), u_col3, 0.40) * star;
+  // 2-Layer Cosmic Starfield (calm twinkling dust + rave warp streaks)
+  vec2 starCoord1 = (pPar + vec2(u_bgPhase * 0.012, u_bgPhase * 0.005)) * 30.0;
+  vec2 sc1 = floor(starCoord1);
+  vec2 sl1 = fract(starCoord1) - 0.5;
+  float rnd1 = hash21(sc1);
+  if (rnd1 > 0.982) {
+    float twinkle = 0.42 + 0.58 * sin(u_bgPhase * 2.4 + rnd1 * 120.0);
+    float star1 = smoothstep(0.18, 0.0, length(sl1)) * twinkle * (0.28 + u_treble * 0.34);
+    col += mix(vec3(0.84, 0.90, 1.0), u_col3, 0.42) * star1;
   }
 
-  float vigStrength = mix(0.42, 0.16, clamp(dropClamped, 0.0, 1.0));
-  col *= 1.0 - smoothstep(0.82, 2.35, dist) * vigStrength;
-  col = col / (1.0 + col * 0.28);
+  float warpSpeed = u_bgPhase * (0.04 + u_raveEnergy * 0.18);
+  vec2 starCoord2 = (pPar + vec2(cos(rayAng) * -warpSpeed * 0.22, sin(rayAng) * -warpSpeed * 0.22)) * 15.0;
+  vec2 sc2 = floor(starCoord2);
+  vec2 sl2 = fract(starCoord2) - 0.5;
+  float rnd2 = hash21(sc2 + 19.7);
+  if (rnd2 > 0.976) {
+    float twinkle2 = 0.4 + 0.6 * sin(u_bgPhase * 3.1 + rnd2 * 95.0);
+    float star2 = smoothstep(0.20, 0.0, length(sl2)) * twinkle2 * (0.14 + u_intensity * 0.28 + u_treble * 0.26 + u_snare * 0.25);
+    col += mix(u_col1, vec3(0.95, 0.97, 1.0), 0.55) * star2;
+  }
+
+  // Beat-breathing ambient rim glow + gentle outer vignette
+  float edgeGlow = smoothstep(0.62, 1.95, dist) * (u_raveEnergy * 0.10 + u_kick * 0.14) * (0.55 + 0.45 * n1);
+  col += mix(u_col2, u_col1, 0.45) * edgeGlow;
+
+  float vigStrength = mix(0.36, 0.12, clamp(dropClamped * 0.7 + u_raveEnergy * 0.4, 0.0, 1.0));
+  col *= 1.0 - smoothstep(0.88, 2.45, dist) * vigStrength;
+  col = col / (1.0 + col * 0.32);
 
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
   fragColor = vec4(max(col + dither, 0.0), 1.0);
@@ -230,6 +249,10 @@ uniform float u_drop;
 uniform float u_playBlend;
 uniform float u_shockBaseR;
 uniform float u_switchFlash;
+uniform float u_isZen;
+uniform float u_intensity;
+uniform float u_raveEnergy;
+uniform float u_calmBlend;
 uniform vec2  u_pointer;
 uniform float u_hover;
 uniform vec3  u_shapeWeights;
@@ -312,17 +335,19 @@ float sampleBand(float t) {
 float evalOrbRadius(vec2 p) {
   float ang = atan(p.y, p.x);
 
-  float calmFactor = 1.0 - clamp(u_subBass * 0.55 + u_drop * 0.45, 0.0, 0.78);
-  float idleBreath = sin(u_breathPhase) * 0.014 * calmFactor;
+  // Smooth calm ambient tracks (no lumpy/potato contour wobble), responsive fluid waves when active
+  float deformScale = mix(1.0, 0.24, u_calmBlend);
+  float idleBreath = sin(u_breathPhase) * (0.015 * mix(1.0, 1.25, u_calmBlend));
   float idleWave = (
-    sin(ang * 2.0 - u_flowPhase * 0.65) * 0.009 +
-    cos(ang * 3.0 - u_flowPhase * 0.48) * 0.005
-  ) * calmFactor;
+    sin(ang * 2.0 - u_flowPhase * 0.65) * 0.008 +
+    cos(ang * 3.0 - u_flowPhase * 0.48) * 0.004
+  ) * deformScale;
 
-  float subExpand  = u_subBass * 0.078;
-  float kickPunch  = u_kick * 0.028;
-  float dropExpand = clamp(u_drop, 0.0, 1.5) * 0.022 + u_switchFlash * 0.016;
-  float baseR = 0.36 + idleBreath + 0.115 * tanh((subExpand + kickPunch + dropExpand) / 0.115);
+  // High-headroom elastic bass & kick expansion (visible punch on drops without clipping)
+  float subExpand  = u_subBass * (0.115 + u_raveEnergy * 0.055);
+  float kickPunch  = u_kick * (0.055 + u_raveEnergy * 0.045);
+  float dropExpand = clamp(u_drop, 0.0, 1.5) * 0.036 + u_switchFlash * 0.024;
+  float baseR = 0.345 + idleBreath + 0.175 * tanh((subExpand + kickPunch + dropExpand) / 0.175);
 
   float shapeFav =
     sin(ang * 2.0 - u_coreSpin * 1.1) * (0.007 + u_bass * 0.022) +
@@ -330,19 +355,20 @@ float evalOrbRadius(vec2 p) {
 
   float prismAngle = ang * 5.0 - u_coreSpin * 1.5;
   float shapeDisc =
-    cos(prismAngle) * (0.032 + u_mid * 0.042 + u_subBass * 0.022 + u_kick * 0.014) +
-    cos(prismAngle * 2.0) * (0.007 + u_treble * 0.016);
+    cos(prismAngle) * (0.030 + u_mid * 0.042 + u_subBass * 0.024 + u_kick * 0.016) +
+    cos(prismAngle * 2.0) * (0.006 + u_treble * 0.015);
 
   float crownAngle = ang * 8.0 - u_coreSpin * 1.65;
   float crownWave = pow(0.5 + 0.5 * cos(crownAngle), 1.85) - 0.36;
   float shapePop =
-    crownWave * (0.034 + u_bass * 0.048 + u_subBass * 0.034 + u_mid * 0.022 + u_kick * 0.018) +
+    crownWave * (0.032 + u_bass * 0.048 + u_subBass * 0.036 + u_mid * 0.022 + u_kick * 0.020) +
     sin(ang * 4.0 - u_coreSpin * 1.2) * (0.008 + u_mid * 0.022);
 
-  float characterMorph =
+  float characterMorph = (
     u_shapeWeights.x * shapeFav +
     u_shapeWeights.y * shapeDisc +
-    u_shapeWeights.z * shapePop;
+    u_shapeWeights.z * shapePop
+  ) * mix(1.0, 0.36, u_calmBlend);
 
   float symA = abs(fract((ang - u_coreSpin * 0.42) / 6.2831853 + 0.5) * 2.0 - 1.0);
   float specLow  = sampleBand(symA * 0.36);
@@ -353,23 +379,23 @@ float evalOrbRadius(vec2 p) {
 
   float fluidLow = specLow * (
     0.044 * cos(ang * 2.0 - u_coreSpin * 1.05 + u_flowPhase * 0.35) +
-    0.026 * sin(ang * 3.0 + u_flowPhase * 0.55) +
-    0.024 * angNoise
+    0.024 * sin(ang * 3.0 + u_flowPhase * 0.55) +
+    0.020 * angNoise
   );
   float fluidMid = specMid * (
     0.046 * sin(ang * 3.0 - u_flowPhase * 1.15 + specLow * 1.35) +
-    0.026 * cos(ang * 4.0 + u_flowPhase * 0.85) +
-    0.016 * angNoise
+    0.024 * cos(ang * 4.0 + u_flowPhase * 0.85) +
+    0.014 * angNoise
   );
   float fluidHigh = specHigh * (
     0.024 * cos(ang * 6.0 - u_flowPhase * 1.75) +
     0.013 * sin(ang * 7.0 + u_flowPhase * 1.35)
   );
 
-  float audioDeform = u_playBlend * (fluidLow + fluidMid + fluidHigh);
-  float subOrganicLobe = sin(ang * 2.0 - u_coreSpin * 1.35 + u_flowPhase * 0.45) * 0.024 * u_subBass;
-  float angularDelta = idleWave + characterMorph + audioDeform + subOrganicLobe;
-  float smoothDelta = 0.175 * tanh(angularDelta / 0.175);
+  float audioDeform = u_playBlend * (fluidLow + fluidMid + fluidHigh) * deformScale;
+  float subOrganicLobe = sin(ang * 2.0 - u_coreSpin * 1.35 + u_flowPhase * 0.45) * 0.030 * u_subBass * deformScale;
+  float angularDelta = (idleWave + characterMorph + audioDeform + subOrganicLobe) * mix(1.0, 1.24, u_raveEnergy);
+  float smoothDelta = 0.165 * tanh(angularDelta / 0.165);
 
   return max(0.24, baseR + smoothDelta);
 }
@@ -395,8 +421,8 @@ vec3 shadeSphere(vec2 p, float R, out float sphereAlpha) {
   float n1 = fbmSmooth(sp * (1.55 + u_shapeWeights.y * 0.35) + drift);
   float n2 = fbmSmooth(sp * 2.25 + vec3(n1 * warpAmp) - drift * 0.65);
 
-  float silkBand1 = smoothstep(-0.32, 0.68, sin(n2 * 3.4 + sp.y * 2.2 - u_flowPhase * 0.45));
-  float silkBand2 = smoothstep(0.06, 0.88, cos(n1 * 3.0 - sp.x * 2.0 + u_flowPhase * 0.32));
+  float silkBand1 = smoothstep(-0.65, 0.85, sin(n2 * 2.5 + sp.y * 1.8 - u_flowPhase * 0.42));
+  float silkBand2 = smoothstep(-0.45, 0.95, cos(n1 * 2.3 - sp.x * 1.7 + u_flowPhase * 0.30));
 
   float ang = atan(p.y, p.x);
   float normR = clamp(r / max(R, 0.001), 0.0, 1.0);
@@ -424,31 +450,32 @@ vec3 shadeSphere(vec2 p, float R, out float sphereAlpha) {
   float brightDamp = mix(1.0, 0.45, smoothstep(0.62, 0.94, colLuma));
 
   vec3 darkCore = mix(vec3(0.044, 0.055, 0.098), vec3(0.11, 0.14, 0.22), smoothstep(0.65, 0.95, colLuma));
-  vec3 body = mix(darkCore, u_col2 * 0.96, 0.36 + silkBand1 * 0.52);
-  body = mix(body, u_col1 * mix(1.14, 0.96, smoothstep(0.68, 0.95, colLuma)), silkBand2 * (0.42 + u_mid * 0.54 + u_subBass * 0.18));
+  vec3 body = mix(darkCore, u_col2 * 0.94, 0.34 + silkBand1 * 0.44);
+  vec3 swirledPrimary = mix(u_col2, u_col1, 0.72) * mix(1.12, 0.95, smoothstep(0.68, 0.95, colLuma));
+  body = mix(body, swirledPrimary, silkBand2 * (0.34 + u_mid * 0.42 + u_subBass * 0.18 + u_raveEnergy * 0.12));
 
   // Inner nucleus vocal-driven bioluminescence & track-switch ignition bloom
   vec3 nucleusColor = mix(u_col3, u_col1, 0.35);
-  body += nucleusColor * nucleusMask * (0.14 + u_vocal * 0.52 + nucleusFilaments * (0.20 + u_vocal * 0.38) + u_switchFlash * 0.48) * brightDamp;
+  body += nucleusColor * nucleusMask * (0.14 + u_vocal * 0.56 + nucleusFilaments * (0.20 + u_vocal * 0.38) + u_switchFlash * 0.52 + u_raveEnergy * 0.22) * brightDamp;
 
-  float sheen = pow(clamp(silkBand1 * silkBand2, 0.0, 1.0), 1.65);
-  body += u_col3 * (sheen * (0.30 + u_treble * 0.92 + u_mid * 0.38) + prismCaustic) * brightDamp;
+  float sheen = pow(clamp(silkBand1 * silkBand2, 0.0, 1.0), 1.55);
+  body += u_col3 * (sheen * (0.28 + u_treble * 0.88 + u_mid * 0.36 + u_raveEnergy * 0.24) + prismCaustic) * brightDamp;
   body += mix(u_col1, u_col3, 0.45 + 0.35 * silkBand2) * popularRidge * brightDamp;
 
-  float fresnel = pow(1.0 - clamp(z, 0.0, 1.0), 2.25);
+  float fresnel = pow(1.0 - clamp(z, 0.0, 1.0), 2.15);
   vec3 rimColor = mix(u_col1, u_col3, 0.48 + 0.48 * sin(ang - u_coreSpin * 1.15));
   vec3 darkKickRim = mix(u_col1, u_col2, 0.28);
-  body += rimColor * fresnel * (0.78 + u_subBass * 0.68 + u_mid * 0.36 + u_treble * 0.46 + u_drop * 0.24 + u_snare * 0.32) * mix(1.0, 0.62, smoothstep(0.68, 0.95, colLuma));
-  body += darkKickRim * pow(fresnel, 1.55) * u_kick * 0.62 * brightDamp;
+  body += rimColor * fresnel * (0.76 + u_subBass * 0.72 + u_mid * 0.38 + u_treble * 0.48 + u_drop * 0.30 + u_snare * 0.36 + u_raveEnergy * 0.34) * mix(1.0, 0.62, smoothstep(0.68, 0.95, colLuma));
+  body += darkKickRim * pow(fresnel, 1.50) * u_kick * (0.68 + u_raveEnergy * 0.32) * brightDamp;
 
   vec3 lightDir = normalize(vec3(-0.45 + tilt.x * 0.9, 0.58 + tilt.y * 0.9, 0.68));
   vec3 perturbedN = normalize(N + vec3(n1, n2, 0.0) * (0.15 + u_playBlend * (u_mid * 0.22 + u_treble * 0.14 + u_subBass * 0.10)));
   float spec = pow(max(dot(perturbedN, lightDir), 0.0), 13.0);
-  body += mix(vec3(0.95, 0.97, 1.0), u_col3, 0.42) * spec * (0.22 + u_treble * 0.52 + u_mid * 0.22 + u_hover * 0.12) * brightDamp;
+  body += mix(vec3(0.95, 0.97, 1.0), u_col3, 0.42) * spec * (0.22 + u_treble * 0.54 + u_mid * 0.24 + u_hover * 0.12) * brightDamp;
 
-  float heart = exp(-normR * normR * (4.6 - u_subBass * 1.45));
-  vec3 heartCol = mix(u_col1, u_col3, 0.22 + u_subBass * 0.18);
-  body += heartCol * heart * (0.09 + u_subBass * 0.44 + u_drop * 0.18 + u_kick * 0.16) * brightDamp;
+  float heart = exp(-normR * normR * (4.4 - u_subBass * 1.55 - u_raveEnergy * 0.6));
+  vec3 heartCol = mix(u_col1, u_col3, 0.24 + u_subBass * 0.20);
+  body += heartCol * heart * (0.10 + u_subBass * 0.48 + u_drop * 0.24 + u_kick * 0.24 + u_raveEnergy * 0.18) * brightDamp;
 
   return body;
 }
@@ -491,42 +518,43 @@ void main() {
     orbAlpha = max(alphaG, max(alphaR, alphaB) * 0.82);
   }
 
-  // 1) Organic plasma wisps around orb perimeter
-  float auraEnergy = clamp(u_subBass * 0.56 + u_drop * 0.48 + u_mid * 0.34 + u_treble * 0.22 + u_kick * 0.18 + u_snare * 0.22, 0.0, 1.45);
+  // 1) Organic plasma wisps around orb perimeter (smoothly kept inside orb canvas radius)
+  float auraEnergy = clamp(u_subBass * 0.56 + u_drop * 0.48 + u_mid * 0.34 + u_treble * 0.22 + u_kick * 0.24 + u_snare * 0.22 + u_raveEnergy * 0.28, 0.0, 1.45);
   vec2 auraRot = rot2D(-u_coreSpin * 0.65) * uv;
   float wisp1 = snoise(vec3(auraRot * 2.1, u_flowPhase * 0.16));
   float wisp2 = snoise(vec3(auraRot * 3.4 + vec2(4.2, -2.7), u_flowPhase * 0.22));
-  float organicWarp = wisp1 * 0.095 + wisp2 * 0.045;
+  float organicWarp = (wisp1 * 0.08 + wisp2 * 0.038) * mix(1.0, 0.35, u_calmBlend);
 
   float distOut = max(0.0, (r + organicWarp) - R0 * 0.87);
-  float softBound = pow(clamp(1.0 - smoothstep(R0 * 0.82, 0.96, r + organicWarp * 0.55), 0.0, 1.0), 1.65);
+  float softBound = pow(clamp(1.0 - smoothstep(R0 * 0.80, 0.93, r + organicWarp * 0.45), 0.0, 1.0), 1.8);
 
   float glowTight = exp(-distOut * (6.6 - min(auraEnergy, 1.2) * 1.9)) * softBound;
-  float glowCloud = exp(-distOut * (3.9 - min(auraEnergy, 1.2) * 1.0)) * softBound * (0.65 + 0.35 * wisp1);
+  float glowCloud = exp(-distOut * (4.2 - min(auraEnergy, 1.2) * 1.0)) * softBound * (0.65 + 0.35 * wisp1);
 
   float auraAngleMix = 0.5 + 0.5 * sin(ang - u_coreSpin * 1.05 + wisp2 * 0.8);
   vec3 auraTint = mix(u_col2, u_col1, auraAngleMix);
 
   vec3 aura =
-    auraTint * glowTight * (0.075 + auraEnergy * 0.48 + u_kick * 0.14) +
-    mix(u_col2, u_col3, 0.35 + 0.25 * wisp2) * glowCloud * (0.018 + pow(auraEnergy, 1.3) * 0.28);
+    auraTint * glowTight * (0.075 + auraEnergy * 0.48 + u_kick * 0.18) +
+    mix(u_col2, u_col3, 0.35 + 0.25 * wisp2) * glowCloud * (0.018 + pow(auraEnergy, 1.3) * 0.26);
 
   // 2) Flowing 3D Orbital Plasma Filaments
-  float arc1 = evalOrbitalArc(uv, 0.45 + u_pointer.x * u_hover * 0.15, 0.44, R0 * 1.24 + u_subBass * 0.04, u_flowPhase * 1.25, u_snare);
-  float arc2 = evalOrbitalArc(uv, -0.78 - u_pointer.y * u_hover * 0.15, 0.38, R0 * 1.36 + u_mid * 0.05, -u_flowPhase * 0.95 + 2.1, u_snare);
-  float arc3 = evalOrbitalArc(uv, 1.48 + u_coreSpin * 0.2, 0.52, R0 * 1.15 + u_vocal * 0.04, u_flowPhase * 1.55 + 4.2, u_kick);
-  aura += mix(u_col3, u_col1, 0.45) * arc1 * 0.58;
-  aura += mix(u_col1, u_col2, 0.35) * arc2 * 0.46;
-  aura += u_col3 * arc3 * 0.38;
+  float arc1 = evalOrbitalArc(uv, 0.45 + u_pointer.x * u_hover * 0.15, 0.44, R0 * 1.22 + u_subBass * 0.04, u_flowPhase * 1.25, u_snare);
+  float arc2 = evalOrbitalArc(uv, -0.78 - u_pointer.y * u_hover * 0.15, 0.38, R0 * 1.32 + u_mid * 0.05, -u_flowPhase * 0.95 + 2.1, u_snare);
+  float arc3 = evalOrbitalArc(uv, 1.48 + u_coreSpin * 0.2, 0.52, R0 * 1.14 + u_vocal * 0.04, u_flowPhase * 1.55 + 4.2, u_kick);
+  float filamentMult = mix(1.0, 1.38, u_raveEnergy);
+  aura += mix(u_col3, u_col1, 0.45) * arc1 * 0.56 * filamentMult;
+  aura += mix(u_col1, u_col2, 0.35) * arc2 * 0.44 * filamentMult;
+  aura += u_col3 * arc3 * 0.36 * filamentMult;
 
-  // 3) Signature Anamorphic Spark + Snare Crisp Flash
+  // 3) Widget-only Anamorphic Spark (disabled in Zen Mode so full-screen BG handles infinite flares with zero box seam)
   float dropC = clamp(u_drop + u_switchFlash * 0.5, 0.0, 1.35);
-  vec2 sparkAnam = uv * vec2(0.42 - min(dropC, 1.0) * 0.12 - u_snare * 0.06, 3.4 - u_subBass * 0.55);
-  float sparkStreak = exp(-dot(sparkAnam, sparkAnam) * (3.2 - min(dropC, 1.0) * 1.1));
-  vec2 sparkCrossUV = uv * vec2(3.1, 0.82);
-  float sparkCross = exp(-dot(sparkCrossUV, sparkCrossUV) * 4.2) * 0.45;
+  vec2 sparkAnam = uv * vec2(0.45 - min(dropC, 1.0) * 0.12 - u_snare * 0.06, 3.6 - u_subBass * 0.55);
+  float sparkStreak = exp(-dot(sparkAnam, sparkAnam) * (3.8 - min(dropC, 1.0) * 1.1));
+  vec2 sparkCrossUV = uv * vec2(3.1, 0.85);
+  float sparkCross = exp(-dot(sparkCrossUV, sparkCrossUV) * 4.5) * 0.45;
   vec3 sparkHue = mix(u_col1, u_col3, 0.42);
-  aura += sparkHue * (sparkStreak + sparkCross) * (0.08 + u_subBass * 0.28 + dropC * 0.36 + u_treble * 0.12 + u_snare * 0.34);
+  aura += sparkHue * (sparkStreak + sparkCross) * (0.075 + u_subBass * 0.28 + dropC * 0.36 + u_treble * 0.12 + u_snare * 0.34) * (1.0 - u_isZen);
 
   // 4) Acoustic Kick & Tap Shockwaves
   for (int i = 0; i < 4; i++) {
@@ -534,9 +562,9 @@ void main() {
     float str = u_shocks[i].y;
     if (age > 0.0 && age < 1.0) {
       float prog = 1.0 - pow(1.0 - age, 2.15);
-      float ringR = u_shockBaseR + prog * 0.46;
-      float widthCore = 0.011 + prog * 0.025;
-      float widthHalo = 0.034 + prog * 0.052;
+      float ringR = u_shockBaseR + prog * 0.42;
+      float widthCore = 0.011 + prog * 0.024;
+      float widthHalo = 0.032 + prog * 0.048;
       float env = smoothstep(0.0, 0.065, age) * pow(1.0 - age, 2.2);
 
       float disp = 0.0036 * str * (1.0 - age * 0.45);
@@ -549,11 +577,11 @@ void main() {
       vec3 ringTint = mix(u_col2, u_col1, 0.58 - prog * 0.18);
       ringTint = mix(ringTint, u_col3, 0.22 + prog * 0.20);
       vec3 shockRGB = (vec3(wR, wG, wB) * 0.62 + vec3(softHalo)) * mix(ringTint, vec3(1.0), 0.06);
-      aura += shockRGB * env * str * shimmer * 0.38;
+      aura += shockRGB * env * str * shimmer * 0.44;
     }
   }
 
-  float canvasMask = 1.0 - smoothstep(0.88, 0.995, r);
+  float canvasMask = 1.0 - smoothstep(0.74, 0.96, r);
   vec3 finalRGB = orbColor * orbAlpha + aura * (1.0 - orbAlpha * 0.66) * canvasMask;
   finalRGB = finalRGB / (1.0 + finalRGB * 0.22);
 
@@ -578,6 +606,8 @@ uniform float u_treble;
 uniform float u_kick;
 uniform float u_snare;
 uniform float u_drop;
+uniform float u_raveEnergy;
+uniform float u_calmBlend;
 uniform float u_shockBaseR;
 uniform vec2  u_pointer;
 uniform float u_hover;
@@ -590,7 +620,7 @@ out float v_tint;
 out float v_sparkle;
 
 void main() {
-  float speedWeight = 0.55 + a_seed.z * 0.75;
+  float speedWeight = (0.55 + a_seed.z * 0.75) * (mix(1.0, 0.55, u_calmBlend) + u_raveEnergy * 0.65);
   float angle = a_seed.x + u_orbitPhase * speedWeight;
 
   float fieldSpread =
@@ -598,10 +628,10 @@ void main() {
     u_shapeWeights.y * 1.12 +
     u_shapeWeights.z * 0.97;
 
-  float midWave = sin(angle * 3.0 - u_flowPhase * 1.35 + a_seed.w * 6.2831) * (0.014 + u_mid * 0.056);
-  float midBreath = cos(u_flowPhase * 1.2 + a_seed.w * 15.7) * (0.010 + u_mid * 0.026);
-  float gravitySwell = u_subBass * 0.072 + u_drop * 0.044;
-  float kickPush = u_kick * (0.024 + 0.018 * fract(a_seed.w * 7.3));
+  float midWave = sin(angle * 3.0 - u_flowPhase * 1.35 + a_seed.w * 6.2831) * (0.012 + u_mid * 0.054) * mix(1.0, 0.45, u_calmBlend);
+  float midBreath = cos(u_flowPhase * 1.2 + a_seed.w * 15.7) * (0.008 + u_mid * 0.024);
+  float gravitySwell = u_subBass * (0.095 + u_raveEnergy * 0.05) + u_drop * 0.055;
+  float kickPush = u_kick * (0.042 + 0.032 * fract(a_seed.w * 7.3) + u_raveEnergy * 0.042);
 
   float rad = a_seed.y * fieldSpread + gravitySwell + midWave + midBreath + kickPush;
 
@@ -611,12 +641,12 @@ void main() {
     float str = u_shocks[i].y;
     if (age > 0.0 && age < 1.0) {
       float prog = 1.0 - pow(1.0 - age, 2.15);
-      float ringR = u_shockBaseR + prog * 0.46;
-      float hit = exp(-pow((rad - ringR) / 0.052, 2.0)) * smoothstep(0.0, 0.06, age) * pow(1.0 - age, 1.8);
+      float ringR = u_shockBaseR + prog * 0.42;
+      float hit = exp(-pow((rad - ringR) / 0.055, 2.0)) * smoothstep(0.0, 0.06, age) * pow(1.0 - age, 1.8);
       shockExcite += hit * str;
     }
   }
-  rad += shockExcite * 0.036;
+  rad += shockExcite * 0.045;
 
   float tilt = 0.54 + 0.38 * sin(a_seed.w * 6.2831);
   float x3d = cos(angle) * rad;
@@ -654,7 +684,7 @@ void main() {
 
   gl_PointSize = (1.9 + a_seed.w * 2.2 + trebleSparkle * 3.1 + midGlow * 1.4 + shockExcite * 1.8 + ptrPull * 1.6) * depthScale * u_dpr;
 
-  float edgeFade = 1.0 - smoothstep(0.75, 0.97, length(pos));
+  float edgeFade = 1.0 - smoothstep(0.70, 0.94, length(pos));
   v_alpha = (0.16 + 0.30 * twinkleRaw + energy * 0.46) * depthScale * edgeFade;
   v_tint = clamp(fract(a_seed.w * 3.7) * 0.7 + trebleSparkle * 0.45, 0.0, 1.0);
   v_sparkle = clamp(trebleSparkle * 0.85 + shockExcite * 0.35 + midGlow * 0.25 + ptrPull * 0.3, 0.0, 1.0);
@@ -764,6 +794,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   hideCenterButton = false,
   showAmbientBackground = false,
   className,
+  vibeOverride = 'auto',
+  onVibeStateChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -784,6 +816,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   const dynamicAccentRef = useRef<boolean>(dynamicAccentEnabled);
   const hasTrackCoverRef = useRef<boolean>(hasTrackCover);
   const waveSettingsRef = useRef(waveSettings);
+  const vibeOverrideRef = useRef<OrbVibeOverride>(vibeOverride);
+  const onVibeStateChangeRef = useRef(onVibeStateChange);
   const resumeLoopRef = useRef<(() => void) | null>(null);
   const targetPaletteRef = useRef<AuraPalette>(
     resolveTargetPalette(waveSettings, dynamicAccentEnabled, getCurrentOrbColors(), hasTrackCover)
@@ -800,6 +834,14 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   useEffect(() => {
     isPlayingRef.current = effectiveIsPlaying;
   }, [effectiveIsPlaying]);
+
+  useEffect(() => {
+    vibeOverrideRef.current = vibeOverride;
+  }, [vibeOverride]);
+
+  useEffect(() => {
+    onVibeStateChangeRef.current = onVibeStateChange;
+  }, [onVibeStateChange]);
 
   useEffect(() => {
     nowPlayingOpenRef.current = nowPlayingOpen;
@@ -905,10 +947,14 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       bgPhase:     bgGl.getUniformLocation(bgProg, 'u_bgPhase'),
       subBass:     bgGl.getUniformLocation(bgProg, 'u_subBass'),
       mid:         bgGl.getUniformLocation(bgProg, 'u_mid'),
+      vocal:       bgGl.getUniformLocation(bgProg, 'u_vocal'),
       treble:      bgGl.getUniformLocation(bgProg, 'u_treble'),
       kick:        bgGl.getUniformLocation(bgProg, 'u_kick'),
       snare:       bgGl.getUniformLocation(bgProg, 'u_snare'),
       drop:        bgGl.getUniformLocation(bgProg, 'u_drop'),
+      intensity:   bgGl.getUniformLocation(bgProg, 'u_intensity'),
+      raveEnergy:  bgGl.getUniformLocation(bgProg, 'u_raveEnergy'),
+      calmBlend:   bgGl.getUniformLocation(bgProg, 'u_calmBlend'),
       switchFlash: bgGl.getUniformLocation(bgProg, 'u_switchFlash'),
       pointer:     bgGl.getUniformLocation(bgProg, 'u_pointer'),
       hover:       bgGl.getUniformLocation(bgProg, 'u_hover'),
@@ -960,6 +1006,10 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       playBlend:    gl.getUniformLocation(orbProg, 'u_playBlend'),
       shockBaseR:   gl.getUniformLocation(orbProg, 'u_shockBaseR'),
       switchFlash:  gl.getUniformLocation(orbProg, 'u_switchFlash'),
+      isZen:        gl.getUniformLocation(orbProg, 'u_isZen'),
+      intensity:    gl.getUniformLocation(orbProg, 'u_intensity'),
+      raveEnergy:   gl.getUniformLocation(orbProg, 'u_raveEnergy'),
+      calmBlend:    gl.getUniformLocation(orbProg, 'u_calmBlend'),
       pointer:      gl.getUniformLocation(orbProg, 'u_pointer'),
       hover:        gl.getUniformLocation(orbProg, 'u_hover'),
       shapeWeights: gl.getUniformLocation(orbProg, 'u_shapeWeights'),
@@ -981,6 +1031,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       kick:         gl.getUniformLocation(particleProg, 'u_kick'),
       snare:        gl.getUniformLocation(particleProg, 'u_snare'),
       drop:         gl.getUniformLocation(particleProg, 'u_drop'),
+      raveEnergy:   gl.getUniformLocation(particleProg, 'u_raveEnergy'),
+      calmBlend:    gl.getUniformLocation(particleProg, 'u_calmBlend'),
       shockBaseR:   gl.getUniformLocation(particleProg, 'u_shockBaseR'),
       pointer:      gl.getUniformLocation(particleProg, 'u_pointer'),
       hover:        gl.getUniformLocation(particleProg, 'u_hover'),
@@ -1035,11 +1087,14 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
     const onContextLost = (e: Event) => e.preventDefault();
     canvas.addEventListener('webglcontextlost', onContextLost, false);
 
-    // Multi-Transient DSP State
+    // Multi-Transient DSP State & Vibe Adaptive Classifier
     let coreSpin = 0, flowPhase = 0, breathPhase = 0, orbitPhase = 0, sparklePhase = 0, bgPhase = 0;
     let subEnvelope = 0, smoothBass = 0, smoothMid = 0, vocalEnvelope = 0, smoothTreble = 0;
     let kickImpulse = 0, kickEnvelope = 0, snareImpulse = 0, snareEnvelope = 0;
     let dropEnergy = 0, shortEnergy = 0, longEnergy = 0;
+    let beatDensity = 0, intensityEnv = 0.2, raveEnergy = 0, calmBlend = 0.75;
+    let lastVibeEmitTime = 0;
+    let lastEmittedVibe: OrbVibeState | null = null;
     let switchFlash = 0;
     let curPointerX = 0, curPointerY = 0, curHover = 0;
     let playBlend = isPlayingRef.current ? 1 : 0;
@@ -1118,13 +1173,13 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
           ) / 255;
 
           let sumPunch = 0, sumMid = 0, sumVocal = 0, sumSnare = 0, sumHigh = 0;
-          const punchEnd = Math.min(8, len);
-          const midStart = Math.min(10, len);
-          const vocalEnd = Math.min(42, len);
-          const midEnd = Math.min(48, len);
-          const snareStart = Math.min(18, len);
-          const snareEnd = Math.min(64, len);
-          const highEnd = Math.min(120, len);
+          const punchEnd = Math.min(12, len);
+          const midStart = Math.min(14, len);
+          const vocalEnd = Math.min(68, len);
+          const midEnd = Math.min(84, len);
+          const snareStart = Math.min(28, len);
+          const snareEnd = Math.min(108, len);
+          const highEnd = Math.min(210, len);
 
           for (let i = 1; i < punchEnd; i++) sumPunch += freqData[i];
           for (let i = midStart; i < midEnd; i++) sumMid += freqData[i];
@@ -1138,11 +1193,11 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
           rawSnareBand = sumSnare / (Math.max(1, snareEnd - snareStart) * 255);
           rawHigh = sumHigh / (Math.max(1, highEnd - midEnd) * 255);
 
-          targetSub = softClip(shapeDynamic(rawSub * SUB_GAIN, 0.24, 2.05, 1.0), 1.0);
-          targetBass = softClip(shapeDynamic(rawPunch * 1.05, 0.18, 1.80, 1.0), 1.0);
-          targetMid = softClip(shapeDynamic(rawMid * MID_GAIN, 0.035, 1.25, 1.0), 1.0);
-          targetVocal = softClip(shapeDynamic(rawVocal * 1.55, 0.04, 1.25, 1.0), 1.0);
-          targetTreble = softClip(shapeDynamic(rawHigh * HIGH_GAIN, 0.025, 1.20, 1.0), 1.0);
+          targetSub = softClip(shapeDynamic(rawSub * SUB_GAIN, 0.16, 1.75, 1.0), 1.0);
+          targetBass = softClip(shapeDynamic(rawPunch * 1.18, 0.12, 1.55, 1.0), 1.0);
+          targetMid = softClip(shapeDynamic(rawMid * MID_GAIN, 0.025, 1.20, 1.0), 1.0);
+          targetVocal = softClip(shapeDynamic(rawVocal * 1.62, 0.03, 1.20, 1.0), 1.0);
+          targetTreble = softClip(shapeDynamic(rawHigh * HIGH_GAIN, 0.02, 1.15, 1.0), 1.0);
 
           for (let b = 0; b < 16; b++) {
             const [s, e] = BAND_RANGES[b];
@@ -1211,19 +1266,23 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       snareHistory[histIdx] = snareFlux;
       histIdx = (histIdx + 1) % HISTORY_LEN;
 
+      beatDensity *= Math.exp(-dt * 0.45);
       if (isPlayingRef.current) {
-        const fluxGate = Math.max(0.055 * KICK_GATE_MULT, meanFlux + 2.1 * KICK_GATE_MULT * stdFlux);
-        if (kickCooldown <= 0 && lowEnergy > 0.36 && flux > fluxGate && lowEnergy > meanLow * 1.12) {
-          const strength = Math.max(0.42, Math.min(0.95, flux * 4.2 + targetSub * 0.45));
+        const fluxGate = Math.max(0.022 * KICK_GATE_MULT, meanFlux + 1.45 * KICK_GATE_MULT * stdFlux);
+        const sustainedDropPunch = lowEnergy > meanLow * 1.03 && flux > 0.016 && targetSub > 0.42;
+        if (kickCooldown <= 0 && lowEnergy > 0.16 && (flux > fluxGate || sustainedDropPunch)) {
+          const strength = Math.max(0.45, Math.min(1.15, flux * 5.2 + targetSub * 0.56 + targetBass * 0.24));
           triggerShock(strength);
           kickImpulse = Math.max(kickImpulse, strength);
-          kickCooldown = 0.26;
+          beatDensity = Math.min(2.2, beatDensity + 0.34);
+          kickCooldown = 0.21;
         }
 
-        if (snareCooldown <= 0 && snareFlux > Math.max(0.036, meanSnareH * 2.2) && rawSnareBand > 0.16) {
-          const sStrength = Math.max(0.35, Math.min(0.95, snareFlux * 6.0));
+        if (snareCooldown <= 0 && snareFlux > Math.max(0.024, meanSnareH * 1.85) && rawSnareBand > 0.11) {
+          const sStrength = Math.max(0.35, Math.min(1.05, snareFlux * 6.5));
           snareImpulse = Math.max(snareImpulse, sStrength);
-          snareCooldown = 0.19;
+          beatDensity = Math.min(2.2, beatDensity + 0.16);
+          snareCooldown = 0.16;
         }
       }
 
@@ -1269,13 +1328,52 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       curPointerY += (pointerTargetRef.current[1] - curPointerY) * ptrLerp;
       curHover += (hoverTargetRef.current - curHover) * (1 - Math.exp(-dt * 6.5));
 
-      const instantEnergy = targetSub * 0.62 + targetBass * 0.24 + targetMid * 0.14;
-      shortEnergy += (instantEnergy - shortEnergy) * (1 - Math.exp(-dt * 4.0));
-      longEnergy += (instantEnergy - longEnergy) * (1 - Math.exp(-dt * 0.45));
-      const energySurge = Math.max(0, Math.min(1, (shortEnergy - longEnergy) * 2.3));
-      const sustainedPressure = smoothstep(0.28, 0.74, shortEnergy) * targetSub;
-      const dropTarget = Math.max(0, Math.min(1.25, (sustainedPressure * 0.85 + energySurge * 0.65) * DROP_GLOW_BOOST));
-      dropEnergy += (dropTarget - dropEnergy) * (1 - Math.exp(-dt * (dropTarget > dropEnergy ? 5.5 : 1.7)));
+      const instantEnergy = targetSub * 0.52 + targetBass * 0.28 + targetMid * 0.14 + targetTreble * 0.06;
+      shortEnergy += (instantEnergy - shortEnergy) * (1 - Math.exp(-dt * 4.4));
+      longEnergy += (instantEnergy - longEnergy) * (1 - Math.exp(-dt * 0.42));
+      const energySurge = Math.max(0, Math.min(1, (shortEnergy - longEnergy) * 2.5));
+      const sustainedPressure = smoothstep(0.20, 0.66, shortEnergy) * Math.max(targetSub, targetBass * 0.85);
+      const dropTarget = Math.max(0, Math.min(1.35, (sustainedPressure * 0.90 + energySurge * 0.72) * DROP_GLOW_BOOST));
+      dropEnergy += (dropTarget - dropEnergy) * (1 - Math.exp(-dt * (dropTarget > dropEnergy ? 6.0 : 1.7)));
+
+      // Adaptive Calm / Groove / Drive / Drop classifier + Vibe override
+      const beatFactor = Math.max(0, Math.min(1, beatDensity / 1.15));
+      const override = vibeOverrideRef.current;
+      let targetIntensity = Math.max(0.08, Math.min(1.35, shortEnergy * 0.78 + dropEnergy * 0.45 + beatFactor * 0.34));
+      let targetRave = smoothstep(0.30, 0.76, dropEnergy * 0.65 + beatFactor * 0.48 + kickEnvelope * 0.28);
+      let targetCalm = 1.0 - smoothstep(0.14, 0.42, shortEnergy * 0.65 + beatFactor * 0.55 + kickEnvelope * 0.35);
+
+      if (!isPlayingRef.current) {
+        targetIntensity = 0.10;
+        targetRave = 0.0;
+        targetCalm = 1.0;
+      } else if (override === 'rave') {
+        targetIntensity = Math.max(0.85, targetIntensity);
+        targetRave = Math.max(0.75, targetRave);
+        targetCalm = Math.min(0.08, targetCalm);
+      } else if (override === 'chill') {
+        targetIntensity = Math.min(0.42, targetIntensity);
+        targetRave = 0.0;
+        targetCalm = Math.max(0.76, targetCalm);
+      }
+
+      intensityEnv += (targetIntensity - intensityEnv) * (1 - Math.exp(-dt * 3.8));
+      raveEnergy += (targetRave - raveEnergy) * (1 - Math.exp(-dt * (targetRave > raveEnergy ? 4.2 : 1.5)));
+      calmBlend += (targetCalm - calmBlend) * (1 - Math.exp(-dt * (targetCalm > calmBlend ? 1.8 : 3.5)));
+
+      let nextVibe: OrbVibeState = 'calm';
+      if (isPlayingRef.current) {
+        if (override === 'chill') nextVibe = 'calm';
+        else if (override === 'rave') nextVibe = 'drop';
+        else if (raveEnergy > 0.62 || dropEnergy > 0.68) nextVibe = 'drop';
+        else if (raveEnergy > 0.30 || beatFactor > 0.44 || shortEnergy > 0.44) nextVibe = 'drive';
+        else if (calmBlend < 0.55) nextVibe = 'groove';
+      }
+      if (nextVibe !== lastEmittedVibe && now - lastVibeEmitTime > 320) {
+        lastEmittedVibe = nextVibe;
+        lastVibeEmitTime = now;
+        onVibeStateChangeRef.current?.(nextVibe);
+      }
 
       const targetPal = targetPaletteRef.current;
       const targetShape = targetShapeRef.current;
@@ -1288,14 +1386,14 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
         curShape[i] += (targetShape[i] - curShape[i]) * shapeLerp;
       }
 
-      coreSpin += dt * (0.044 + playBlend * 0.032 + smoothMid * 0.068 + snareEnvelope * 0.08);
-      flowPhase += dt * (0.12 + playBlend * 0.14 + smoothMid * 0.36 + smoothBass * 0.12);
+      coreSpin += dt * (0.044 + playBlend * 0.036 + smoothMid * 0.072 + snareEnvelope * 0.085 + raveEnergy * 0.06);
+      flowPhase += dt * (0.12 + playBlend * 0.14 + smoothMid * 0.38 + smoothBass * 0.14 + raveEnergy * 0.18);
       breathPhase += dt * (0.72 + playBlend * 0.16);
-      orbitPhase += dt * (0.11 + playBlend * 0.09 + smoothMid * 0.42 + smoothTreble * 0.16 + snareEnvelope * 0.18);
+      orbitPhase += dt * (0.11 + playBlend * 0.09 + smoothMid * 0.44 + smoothTreble * 0.18 + snareEnvelope * 0.18 + raveEnergy * 0.22);
       sparklePhase += dt * (0.90 + smoothTreble * 2.8 + smoothMid * 0.7 + snareEnvelope * 1.4);
-      bgPhase += dt * (0.20 + playBlend * 0.12 + dropEnergy * 0.16 + smoothMid * 0.12);
+      bgPhase += dt * (0.20 + playBlend * 0.14 + dropEnergy * 0.22 + smoothMid * 0.14 + raveEnergy * 0.28);
 
-      const shockBaseR = 0.365 + 0.115 * Math.tanh((subEnvelope * 0.078 + dropEnergy * 0.022) / 0.115);
+      const shockBaseR = 0.345 + 0.175 * Math.tanh((subEnvelope * (0.115 + raveEnergy * 0.055) + dropEnergy * 0.036) / 0.175);
 
       if (bgGl && bgProg && bgLoc && bgVAO) {
         bgGl.useProgram(bgProg);
@@ -1305,10 +1403,14 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
         bgGl.uniform1f(bgLoc.bgPhase, bgPhase);
         bgGl.uniform1f(bgLoc.subBass, subEnvelope);
         bgGl.uniform1f(bgLoc.mid, smoothMid);
+        bgGl.uniform1f(bgLoc.vocal, vocalEnvelope);
         bgGl.uniform1f(bgLoc.treble, smoothTreble);
         bgGl.uniform1f(bgLoc.kick, kickEnvelope);
         bgGl.uniform1f(bgLoc.snare, snareEnvelope);
         bgGl.uniform1f(bgLoc.drop, dropEnergy);
+        bgGl.uniform1f(bgLoc.intensity, intensityEnv);
+        bgGl.uniform1f(bgLoc.raveEnergy, raveEnergy);
+        bgGl.uniform1f(bgLoc.calmBlend, calmBlend);
         bgGl.uniform1f(bgLoc.switchFlash, switchFlash);
         bgGl.uniform2f(bgLoc.pointer, curPointerX, curPointerY);
         bgGl.uniform1f(bgLoc.hover, curHover);
@@ -1342,6 +1444,10 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       gl.uniform1f(orbLoc.playBlend, playBlend);
       gl.uniform1f(orbLoc.shockBaseR, shockBaseR);
       gl.uniform1f(orbLoc.switchFlash, switchFlash);
+      gl.uniform1f(orbLoc.isZen, showAmbientBackground ? 1.0 : 0.0);
+      gl.uniform1f(orbLoc.intensity, intensityEnv);
+      gl.uniform1f(orbLoc.raveEnergy, raveEnergy);
+      gl.uniform1f(orbLoc.calmBlend, calmBlend);
       gl.uniform2f(orbLoc.pointer, curPointerX, curPointerY);
       gl.uniform1f(orbLoc.hover, curHover);
       gl.uniform3fv(orbLoc.shapeWeights, curShape);
@@ -1365,6 +1471,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       gl.uniform1f(partLoc.kick, kickEnvelope);
       gl.uniform1f(partLoc.snare, snareEnvelope);
       gl.uniform1f(partLoc.drop, dropEnergy);
+      gl.uniform1f(partLoc.raveEnergy, raveEnergy);
+      gl.uniform1f(partLoc.calmBlend, calmBlend);
       gl.uniform1f(partLoc.shockBaseR, shockBaseR);
       gl.uniform2f(partLoc.pointer, curPointerX, curPointerY);
       gl.uniform1f(partLoc.hover, curHover);

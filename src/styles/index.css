@@ -498,7 +498,7 @@ input, textarea {
 
 .ym-page-container {
   width: 100%;
-  max-width: 1460px;
+  max-width: 1680px;
   margin-left: auto;
   margin-right: auto;
 }
@@ -513,6 +513,17 @@ input, textarea {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
   gap: 14px;
+}
+
+@media (min-width: 1536px) {
+  .ym-grid-cards {
+    grid-template-columns: repeat(auto-fill, minmax(204px, 1fr));
+    gap: 20px;
+  }
+  .ym-grid-cards-sm {
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+    gap: 16px;
+  }
 }
 
 @media (max-width: 639px) {
