@@ -31,9 +31,9 @@ export function WinterSnowOverlay() {
     sprite.height = 16;
     const sCtx = sprite.getContext('2d');
     if (sCtx) {
-      const grad = sCtx.createRadialGradient(8, 8, 0.5, 8, 8, 8);
-      grad.addColorStop(0, 'rgba(244, 249, 255, 1)');
-      grad.addColorStop(0.55, 'rgba(225, 238, 255, 0.55)');
+      const grad = sCtx.createRadialGradient(8, 8, 1.0, 8, 8, 8);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      grad.addColorStop(0.55, 'rgba(232, 244, 255, 0.80)');
       grad.addColorStop(1, 'rgba(225, 238, 255, 0)');
       sCtx.fillStyle = grad;
       sCtx.fillRect(0, 0, 16, 16);
@@ -42,17 +42,17 @@ export function WinterSnowOverlay() {
     let width = window.innerWidth;
     let height = window.innerHeight;
     const isMobile = width < 768;
-    const count = isMobile ? 24 : 42;
+    const count = isMobile ? 28 : 54;
 
     const createFlake = (randomY: boolean): Flake => ({
       x: Math.random() * width,
       y: randomY ? Math.random() * height : -10 - Math.random() * 24,
-      size: 2.2 + Math.random() * 3.4,
-      speed: 14 + Math.random() * 20,
+      size: 2.4 + Math.random() * 3.8,
+      speed: 16 + Math.random() * 24,
       driftAmp: 8 + Math.random() * 14,
       driftFreq: 0.35 + Math.random() * 0.45,
       phase: Math.random() * Math.PI * 2,
-      alpha: 0.20 + Math.random() * 0.38,
+      alpha: 0.36 + Math.random() * 0.46,
     });
 
     const flakes: Flake[] = [];
