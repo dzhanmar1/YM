@@ -17,6 +17,7 @@ import {
   Loader2,
   Vibrate,
   Palette,
+  Snowflake,
   AudioWaveform,
   MessageSquare,
 } from 'lucide-react';
@@ -49,6 +50,8 @@ export function SettingsPage() {
   const setHapticsEnabled = useWindowStore((s) => s.setHapticsEnabled);
   const dynamicAccentEnabled = useWindowStore((s) => s.dynamicAccentEnabled);
   const setDynamicAccentEnabled = useWindowStore((s) => s.setDynamicAccentEnabled);
+  const winterSnowEnabled = useWindowStore((s) => s.winterSnowEnabled);
+  const setWinterSnowEnabled = useWindowStore((s) => s.setWinterSnowEnabled);
   const crossfadeSeconds = useWindowStore((s) => s.crossfadeSeconds);
   const setCrossfadeSeconds = useWindowStore((s) => s.setCrossfadeSeconds);
   const normalizeVolume = useWindowStore((s) => s.normalizeVolume);
@@ -477,6 +480,39 @@ export function SettingsPage() {
             <div
               className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
                 dynamicAccentEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </div>
+        </div>
+
+        <div
+          onClick={() => {
+            const next = !winterSnowEnabled;
+            setWinterSnowEnabled(next);
+            triggerHaptic('selection');
+          }}
+          className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Snowflake size={16} className="text-sky-200 shrink-0" />
+            <div className="min-w-0">
+              <span className="font-title text-title-sm text-dark-on-surface">
+                Зимний снег и иней
+              </span>
+              <p className="font-body text-label-xs text-muted mt-0.5">
+                Лёгкий снегопад и тонкий морозный блик по верхней кромке карточек (автоматически скрывается в Zen-режиме)
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+              winterSnowEnabled ? 'bg-accent' : 'bg-dark-surface-container-highest'
+            }`}
+          >
+            <div
+              className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                winterSnowEnabled ? 'translate-x-6' : 'translate-x-1'
               }`}
             />
           </div>

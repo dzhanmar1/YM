@@ -38,6 +38,7 @@ import { triggerHaptic } from '../utils/haptics';
 
 interface LandingPageProps {
   onSelectTab?: (tab: 'landing' | 'collection' | 'search') => void;
+  isActive?: boolean;
 }
 
 const CHARACTER_CHIPS = [
@@ -56,10 +57,17 @@ const MOOD_CHIPS = [
   { id: 'workout', label: 'Тренировка', type: 'activity' as const, icon: Flame, color: '#EF4444' },
 ] as const;
 
-export function LandingPage({ onSelectTab }: LandingPageProps) {
+export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) {
   const [data, setData] = useState<LandingData | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'overview' | 'chart'>('overview');
+  const [scrolledPastHero, setScrolledPastHero] = useState(false);
+
+  const handleLandingScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const threshold = isMobile ? 300 : 220;
+    const past = e.currentTarget.scrollTop > threshold;
+    setScrolledPastHero((prev) => (prev === past ? prev : past));
+  };
 
   const setQueue = usePlayerStore((s) => s.setQueue);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
@@ -324,7 +332,27 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
   // ==========================================
   if (isMobile) {
     return (
-      <div className="h-full w-full flex flex-col relative pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar">
+      <div className="relative h-full w-full overflow-hidden">
+        {/* Home-only dimmed ambient scroll orb */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 overflow-hidden flex items-center justify-end pr-[4vw] transition-opacity duration-700"
+          style={{ opacity: scrolledPastHero ? 0.28 : 0 }}
+        >
+          <WaveVisualizerOrb
+            onTogglePlay={handleWaveMainToggle}
+            isPlaying={isPlaying}
+            hideCenterButton={true}
+            lowPowerMode={true}
+            paused={!isActive || !scrolledPastHero}
+            className="w-[min(420px,82vw)] sm:w-[min(560px,62vw)] max-w-none translate-x-[12%] -translate-y-[4%]"
+          />
+        </div>
+
+        <div
+          onScroll={handleLandingScroll}
+          className="relative z-10 h-full w-full flex flex-col pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar"
+        >
         {/* Minimal Clean Top Bar (No duplicate Wave icon!) */}
         <header className="sticky top-0 z-20 bg-[#10131C]/82 backdrop-blur-xl px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-sm border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(var(--accent-rgb),0.18)] shrink-0">
           <button
@@ -403,6 +431,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
               onTogglePlay={handleWaveMainToggle}
               isPlaying={isPlaying}
               hideCenterButton={true}
+              paused={!isActive}
             />
 
             <div className="flex items-center justify-center gap-3.5 -mt-2 mb-1">
@@ -715,6 +744,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             </section>
           )}
         </main>
+        </div>
       </div>
     );
   }
@@ -723,7 +753,27 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
   // DESKTOP VIEW (Responsive Container + Glass Hero + Inline Top-10 Chart)
   // ==========================================
   return (
-    <div className="h-full overflow-y-auto text-dark-on-surface px-6 lg:px-10 py-6 pb-28 no-scrollbar">
+    <div className="relative h-full w-full overflow-hidden">
+      {/* Home-only dimmed ambient scroll orb (soft backdrop when scrolling below Hero) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 overflow-hidden flex items-center justify-end pr-[4vw] transition-opacity duration-700"
+        style={{ opacity: scrolledPastHero ? 0.28 : 0 }}
+      >
+        <WaveVisualizerOrb
+          onTogglePlay={handleWaveMainToggle}
+          isPlaying={isPlaying}
+          hideCenterButton={true}
+          lowPowerMode={true}
+          paused={!isActive || !scrolledPastHero}
+          className="w-[min(560px,62vw)] max-w-none translate-x-[12%] -translate-y-[4%]"
+        />
+      </div>
+
+      <div
+        onScroll={handleLandingScroll}
+        className="relative z-10 h-full overflow-y-auto text-dark-on-surface px-6 lg:px-10 py-6 pb-28 no-scrollbar"
+      >
       <div className="ym-page-container">
         {viewMode === 'chart' ? (
           <div className="space-y-6">
@@ -835,6 +885,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
                 <WaveVisualizerOrb
                   onTogglePlay={handleWaveMainToggle}
                   isPlaying={isPlaying}
+                  paused={!isActive}
                 />
               </div>
             </section>
@@ -1018,6 +1069,7 @@ export function LandingPage({ onSelectTab }: LandingPageProps) {
             )}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

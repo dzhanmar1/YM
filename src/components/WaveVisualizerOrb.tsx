@@ -5,22 +5,19 @@ import { useWindowStore } from '../store/windowStore';
 import { getCurrentOrbColors, subscribeAccentColor, type OrbColorSet } from '../utils/colorExtractor';
 import { triggerHaptic } from '../utils/haptics';
 
-export type OrbVibeState = 'calm' | 'groove' | 'drive' | 'drop';
-export type OrbVibeOverride = 'auto' | 'chill' | 'rave';
-
 export interface WaveVisualizerOrbProps {
   onTogglePlay: () => void;
   isPlaying: boolean;
   /** Hide central glass button (e.g. when play button is placed next to title) */
   hideCenterButton?: boolean;
-  /** Renders full-viewport deep-space nebula + anamorphic spark shader behind the page */
+  /** Renders full-viewport deep-space nebula + spacetime lens distortion behind Zen Stage */
   showAmbientBackground?: boolean;
   /** Override max container sizing (e.g. larger orb in Zen Stage) */
   className?: string;
-  /** Force vibe intensity mode in Zen Mode ('auto' | 'chill' | 'rave') */
-  vibeOverride?: OrbVibeOverride;
-  /** Emits smoothed detected vibe state changes for subtle HUD feedback */
-  onVibeStateChange?: (vibe: OrbVibeState) => void;
+  /** Hard-pauses RAF render loop when hidden (e.g. offscreen or scrolled out of view) */
+  paused?: boolean;
+  /** Throttles FPS (~30fps), resolution (0.85 DPR) and particles (50%) for ambient scroll backdrop */
+  lowPowerMode?: boolean;
 }
 
 type RGB = [number, number, number];
@@ -32,11 +29,11 @@ interface AuraPalette {
   c3: RGB;
 }
 
-const SUB_GAIN = 1.28;
-const MID_GAIN = 1.55;
-const HIGH_GAIN = 2.25;
+const SUB_GAIN = 1.00;
+const MID_GAIN = 1.35;
+const HIGH_GAIN = 1.85;
 const KICK_GATE_MULT = 1.00;
-const DROP_GLOW_BOOST = 1.15;
+const DROP_GLOW_BOOST = 0.88;
 
 const PALETTES: Record<string, AuraPalette> = {
   active:            { c1: [1.00, 0.23, 0.36], c2: [0.47, 0.16, 0.79], c3: [1.00, 0.48, 0.24] },
@@ -144,85 +141,93 @@ void main() {
   vec2 p = vec2(v_uv.x * aspect, v_uv.y);
   vec2 center = vec2(u_orbCenter.x * aspect, u_orbCenter.y);
   vec2 dVec = p - center;
-  vec2 pPar = p - u_pointer * u_hover * 0.08;
+  vec2 pPar = p - u_pointer * u_hover * 0.065;
   float dist = length(dVec);
-  float rayAng = atan(dVec.y, dVec.x);
+  vec2 dirOut = dist > 0.0005 ? (dVec / dist) : vec2(0.0);
 
-  // Deep cosmic slate base (#10131C)
-  vec3 col = vec3(0.0627, 0.0745, 0.1098);
-
-  // Dynamic swirling 3-octave cosmic aurora across full monitor
-  vec2 drift1 = vec2(u_bgPhase * (0.075 + u_raveEnergy * 0.09), sin(u_bgPhase * 0.14) * 0.14);
-  vec2 drift2 = vec2(-u_bgPhase * (0.055 + u_raveEnergy * 0.07), cos(u_bgPhase * 0.11) * 0.16);
-  float n1 = fbm2(pPar * 0.92 + drift1);
-  float n2 = fbm2(pPar * 1.48 + vec2(n1 * (0.95 + u_raveEnergy * 0.45)) + drift2);
-
-  vec3 cloudCol = mix(u_col2, u_col1, smoothstep(0.18, 0.82, n2));
-  cloudCol = mix(cloudCol, u_col3, (0.28 + u_raveEnergy * 0.18) * smoothstep(0.42, 0.94, n1));
-
-  float dropClamped = clamp(u_drop + u_switchFlash * 0.55, 0.0, 1.45);
-  float falloff = mix(1.02, 0.42, clamp(dropClamped * 0.55 + u_raveEnergy * 0.45, 0.0, 1.0));
-  float nebulaMask = exp(-dist * falloff);
-  float calmNebula = (0.075 + n2 * 0.12 + u_mid * 0.085 + u_vocal * 0.07) * mix(1.0, 0.85, u_calmBlend);
-  float raveNebula = dropClamped * (0.32 + n2 * 0.28) + u_subBass * (0.22 + n1 * 0.18) + u_raveEnergy * (0.18 + n1 * 0.14);
-  col += cloudCol * (calmNebula + raveNebula) * nebulaMask;
-
-  // Rotating volumetric god-rays (replaces static straight horizontal stripe)
-  float rayPhase = u_bgPhase * (0.16 + u_raveEnergy * 0.36);
-  float raysA = pow(max(0.0, cos(rayAng * 4.0 + rayPhase + n1 * 0.72)), 4.6);
-  float raysB = pow(max(0.0, cos(rayAng * 6.0 - rayPhase * 0.78 + n2 * 0.58)), 6.5);
-  float rays = (raysA * 0.58 + raysB * 0.42) * exp(-dist * (0.78 - u_raveEnergy * 0.32));
-  float rayEnergy = 0.055 + u_vocal * 0.16 + u_mid * 0.12 + u_raveEnergy * 0.28 + u_snare * 0.22 + u_kick * 0.18;
-  col += mix(u_col2, u_col3, 0.52) * rays * rayEnergy;
-
-  // Soft adaptive breath horizon flare (scales smoothly on snares & drops)
-  float horizonPinch = mix(2.2, 1.45, u_raveEnergy) - min(dropClamped, 1.0) * 0.35;
-  vec2 flareUV = dVec * vec2(0.32 - u_snare * 0.06, horizonPinch);
-  float flare = exp(-dot(flareUV, flareUV) * (2.25 - u_raveEnergy * 0.75)) * (0.75 + 0.25 * sin(rayAng * 2.0 + rayPhase));
-  col += mix(u_col1, u_col3, 0.45) * flare * (0.045 + u_subBass * 0.16 + dropClamped * 0.24 + u_snare * 0.24 + u_kick * 0.12);
-
-  // Fullscreen Kick Shockwaves radiating to viewport corners
+  // Gravitational Spacetime Lens Distortion (bends background nebula & stars on genuine kicks)
+  vec2 lensOffset = vec2(0.0);
+  float lensRim = 0.0;
   for (int i = 0; i < 4; i++) {
     float age = u_shocks[i].x;
     float str = u_shocks[i].y;
     if (age > 0.0 && age < 1.0) {
-      float prog = 1.0 - pow(1.0 - age, 2.05);
-      float waveR = 0.24 + prog * 2.55;
-      float band = exp(-pow((dist - waveR) / (0.14 + prog * 0.26), 2.0));
-      float env = smoothstep(0.0, 0.06, age) * pow(1.0 - age, 1.9);
-      col += mix(u_col1, u_col3, 0.38 + prog * 0.35) * band * env * str * (0.075 + u_raveEnergy * 0.16 + dropClamped * 0.12) * (0.65 + 0.45 * n2);
+      float prog = 1.0 - pow(1.0 - age, 2.0);
+      float waveR = 0.20 + prog * 2.35;
+      float bandW = 0.11 + prog * 0.16;
+      float ringDist = dist - waveR;
+      float env = smoothstep(0.0, 0.07, age) * pow(1.0 - age, 1.85) * str;
+      float waveGrad = exp(-pow(ringDist / bandW, 2.0)) * (-ringDist / bandW);
+      lensOffset += dirOut * waveGrad * env * (0.048 + u_raveEnergy * 0.032);
+      lensRim += exp(-pow(ringDist / (bandW * 0.42), 2.0)) * env;
     }
   }
 
-  // 2-Layer Cosmic Starfield (calm twinkling dust + rave warp streaks)
-  vec2 starCoord1 = (pPar + vec2(u_bgPhase * 0.012, u_bgPhase * 0.005)) * 30.0;
-  vec2 sc1 = floor(starCoord1);
-  vec2 sl1 = fract(starCoord1) - 0.5;
-  float rnd1 = hash21(sc1);
-  if (rnd1 > 0.982) {
-    float twinkle = 0.42 + 0.58 * sin(u_bgPhase * 2.4 + rnd1 * 120.0);
-    float star1 = smoothstep(0.18, 0.0, length(sl1)) * twinkle * (0.28 + u_treble * 0.34);
-    col += mix(vec3(0.84, 0.90, 1.0), u_col3, 0.42) * star1;
+  // Deep cosmic slate void (#07090F)
+  vec3 col = vec3(0.028, 0.035, 0.058);
+
+  // Pseudo-3D two-depth cosmic nebula + dark interstellar dust lanes
+  vec2 pNeb = pPar + lensOffset * 1.45;
+  vec2 driftFar = vec2(u_bgPhase * 0.032, sin(u_bgPhase * 0.08) * 0.08);
+  vec2 driftNear = vec2(-u_bgPhase * (0.048 + u_raveEnergy * 0.045), cos(u_bgPhase * 0.09) * 0.11);
+
+  float nFar = fbm2(pNeb * 0.72 + driftFar);
+  float nNear = fbm2(pNeb * 1.38 + vec2(nFar * (0.85 + u_raveEnergy * 0.35)) + driftNear);
+  float nChroma = fbm2((pNeb + lensOffset * 0.65) * 1.38 + vec2(nFar * 0.85) + driftNear);
+
+  float dustMask = smoothstep(0.28, 0.82, nFar) * smoothstep(0.22, 0.78, nNear);
+
+  float bgLuma = dot(u_col1, vec3(0.299, 0.587, 0.114));
+  float bgDamp = mix(1.0, 0.48, smoothstep(0.42, 0.85, bgLuma));
+
+  vec3 cloudCol = mix(u_col2 * 0.82, u_col1 * 0.90, smoothstep(0.24, 0.84, nNear));
+  cloudCol = mix(cloudCol, u_col3, 0.28 * smoothstep(0.46, 0.92, nFar));
+  cloudCol *= bgDamp;
+
+  float dropClamped = clamp(u_drop + u_switchFlash * 0.45, 0.0, 1.2);
+  float depthAtten = exp(-dist * mix(1.22, 0.68, clamp(dropClamped * 0.5 + u_raveEnergy * 0.45, 0.0, 1.0)));
+  float nebStrength = (0.09 + dustMask * (0.16 + u_mid * 0.08 + u_subBass * 0.14 + dropClamped * 0.18 + u_raveEnergy * 0.16)) * depthAtten;
+  col += cloudCol * nebStrength;
+
+  // Delicate chromatic shear across spacetime wave + gossamer refractive rim
+  vec3 chromWave = vec3(
+    cloudCol.r * abs(nChroma - nNear) * 0.85,
+    0.0,
+    cloudCol.b * abs(nChroma - nNear) * 1.15
+  );
+  col += chromWave * (0.55 + u_raveEnergy * 0.85) * depthAtten;
+  col += mix(u_col1, u_col3, 0.55) * bgDamp * lensRim * (0.042 + u_raveEnergy * 0.036);
+
+  // Soft atmospheric halo gently anchoring the orb in 3D space (no windmill beams)
+  float coreHalo = exp(-dist * (1.58 - u_subBass * 0.25)) * (0.14 + u_subBass * 0.18 + u_vocal * 0.08 + dropClamped * 0.10);
+  col += mix(u_col2, u_col1, 0.58) * bgDamp * coreHalo;
+
+  // 3-Layer Pseudo-3D Z-Depth Starfield (slow drift in calm, gentle Z-travel on drive/drop)
+  float travel = u_bgPhase * (0.042 + u_raveEnergy * 0.20);
+  vec2 starOrigin = dVec - u_pointer * u_hover * 0.045;
+  for (int layer = 0; layer < 3; layer++) {
+    float fl = float(layer);
+    float z = fract(fl * 0.3333 - travel);
+    float scale = mix(9.5, 1.3, z);
+    float depthFade = smoothstep(0.0, 0.24, z) * smoothstep(1.0, 0.72, z);
+    vec2 sUV = (starOrigin + lensOffset * (1.85 - z)) * scale + vec2(fl * 7.3, fl * 11.1);
+    vec2 sc = floor(sUV);
+    vec2 sl = fract(sUV) - 0.5;
+    float rnd = hash21(sc + fl * 31.7);
+    if (rnd > 0.968) {
+      vec2 jitter = vec2(fract(rnd * 73.1) - 0.5, fract(rnd * 137.9) - 0.5) * 0.42;
+      float dStar = length(sl - jitter);
+      float starRadius = mix(0.075, 0.155, z) * (1.0 + u_treble * 0.22);
+      float twinkle = 0.58 + 0.42 * sin(u_bgPhase * 2.1 + rnd * 120.0);
+      float starGlow = smoothstep(starRadius, 0.0, dStar) * depthFade * twinkle;
+      vec3 starTint = mix(vec3(0.86, 0.91, 1.0), u_col3, 0.28 + 0.22 * fract(rnd * 19.3));
+      col += starTint * starGlow * (0.28 + u_treble * 0.26 + u_raveEnergy * 0.18);
+    }
   }
 
-  float warpSpeed = u_bgPhase * (0.04 + u_raveEnergy * 0.18);
-  vec2 starCoord2 = (pPar + vec2(cos(rayAng) * -warpSpeed * 0.22, sin(rayAng) * -warpSpeed * 0.22)) * 15.0;
-  vec2 sc2 = floor(starCoord2);
-  vec2 sl2 = fract(starCoord2) - 0.5;
-  float rnd2 = hash21(sc2 + 19.7);
-  if (rnd2 > 0.976) {
-    float twinkle2 = 0.4 + 0.6 * sin(u_bgPhase * 3.1 + rnd2 * 95.0);
-    float star2 = smoothstep(0.20, 0.0, length(sl2)) * twinkle2 * (0.14 + u_intensity * 0.28 + u_treble * 0.26 + u_snare * 0.25);
-    col += mix(u_col1, vec3(0.95, 0.97, 1.0), 0.55) * star2;
-  }
-
-  // Beat-breathing ambient rim glow + gentle outer vignette
-  float edgeGlow = smoothstep(0.62, 1.95, dist) * (u_raveEnergy * 0.10 + u_kick * 0.14) * (0.55 + 0.45 * n1);
-  col += mix(u_col2, u_col1, 0.45) * edgeGlow;
-
-  float vigStrength = mix(0.36, 0.12, clamp(dropClamped * 0.7 + u_raveEnergy * 0.4, 0.0, 1.0));
-  col *= 1.0 - smoothstep(0.88, 2.45, dist) * vigStrength;
-  col = col / (1.0 + col * 0.32);
+  float vigStrength = mix(0.46, 0.22, clamp(dropClamped * 0.6 + u_raveEnergy * 0.35, 0.0, 1.0));
+  col *= 1.0 - smoothstep(0.82, 2.35, dist) * vigStrength;
+  col = col / (1.0 + col * 0.45);
 
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
   fragColor = vec4(max(col + dither, 0.0), 1.0);
@@ -447,35 +452,38 @@ vec3 shadeSphere(vec2 p, float R, out float sphereAlpha) {
   float popularRidge = u_shapeWeights.z * ferroCrest * ferroRidgeMask * (0.22 + u_bass * 0.36 + u_mid * 0.34 + u_subBass * 0.22);
 
   float colLuma = dot(u_col1, vec3(0.299, 0.587, 0.114));
-  float brightDamp = mix(1.0, 0.45, smoothstep(0.62, 0.94, colLuma));
+  float brightDamp = mix(1.0, 0.26, smoothstep(0.50, 0.88, colLuma));
 
   vec3 darkCore = mix(vec3(0.044, 0.055, 0.098), vec3(0.11, 0.14, 0.22), smoothstep(0.65, 0.95, colLuma));
-  vec3 body = mix(darkCore, u_col2 * 0.94, 0.34 + silkBand1 * 0.44);
-  vec3 swirledPrimary = mix(u_col2, u_col1, 0.72) * mix(1.12, 0.95, smoothstep(0.68, 0.95, colLuma));
-  body = mix(body, swirledPrimary, silkBand2 * (0.34 + u_mid * 0.42 + u_subBass * 0.18 + u_raveEnergy * 0.12));
+  vec3 body = mix(darkCore, u_col2 * 0.90, 0.34 + silkBand1 * 0.42);
+  vec3 swirledPrimary = mix(u_col2, u_col1, 0.72) * mix(1.08, 0.82, smoothstep(0.58, 0.92, colLuma));
+  body = mix(body, swirledPrimary, silkBand2 * (0.34 + u_mid * 0.40 + u_subBass * 0.18 + u_raveEnergy * 0.12));
 
   // Inner nucleus vocal-driven bioluminescence & track-switch ignition bloom
   vec3 nucleusColor = mix(u_col3, u_col1, 0.35);
-  body += nucleusColor * nucleusMask * (0.14 + u_vocal * 0.56 + nucleusFilaments * (0.20 + u_vocal * 0.38) + u_switchFlash * 0.52 + u_raveEnergy * 0.22) * brightDamp;
+  body += nucleusColor * nucleusMask * (0.14 + u_vocal * 0.52 + nucleusFilaments * (0.20 + u_vocal * 0.36) + u_switchFlash * 0.50 + u_raveEnergy * 0.20) * brightDamp;
 
   float sheen = pow(clamp(silkBand1 * silkBand2, 0.0, 1.0), 1.55);
-  body += u_col3 * (sheen * (0.28 + u_treble * 0.88 + u_mid * 0.36 + u_raveEnergy * 0.24) + prismCaustic) * brightDamp;
+  body += u_col3 * (sheen * (0.26 + u_treble * 0.82 + u_mid * 0.34 + u_raveEnergy * 0.22) + prismCaustic) * brightDamp;
   body += mix(u_col1, u_col3, 0.45 + 0.35 * silkBand2) * popularRidge * brightDamp;
 
   float fresnel = pow(1.0 - clamp(z, 0.0, 1.0), 2.15);
   vec3 rimColor = mix(u_col1, u_col3, 0.48 + 0.48 * sin(ang - u_coreSpin * 1.15));
   vec3 darkKickRim = mix(u_col1, u_col2, 0.28);
-  body += rimColor * fresnel * (0.76 + u_subBass * 0.72 + u_mid * 0.38 + u_treble * 0.48 + u_drop * 0.30 + u_snare * 0.36 + u_raveEnergy * 0.34) * mix(1.0, 0.62, smoothstep(0.68, 0.95, colLuma));
-  body += darkKickRim * pow(fresnel, 1.50) * u_kick * (0.68 + u_raveEnergy * 0.32) * brightDamp;
+  body += rimColor * fresnel * (0.72 + u_subBass * 0.68 + u_mid * 0.36 + u_treble * 0.44 + u_drop * 0.26 + u_snare * 0.32 + u_raveEnergy * 0.30) * mix(1.0, 0.52, smoothstep(0.56, 0.90, colLuma));
+  body += darkKickRim * pow(fresnel, 1.50) * u_kick * (0.64 + u_raveEnergy * 0.28) * brightDamp;
 
   vec3 lightDir = normalize(vec3(-0.45 + tilt.x * 0.9, 0.58 + tilt.y * 0.9, 0.68));
   vec3 perturbedN = normalize(N + vec3(n1, n2, 0.0) * (0.15 + u_playBlend * (u_mid * 0.22 + u_treble * 0.14 + u_subBass * 0.10)));
   float spec = pow(max(dot(perturbedN, lightDir), 0.0), 13.0);
-  body += mix(vec3(0.95, 0.97, 1.0), u_col3, 0.42) * spec * (0.22 + u_treble * 0.54 + u_mid * 0.24 + u_hover * 0.12) * brightDamp;
+  body += mix(vec3(0.95, 0.97, 1.0), u_col3, 0.42) * spec * (0.20 + u_treble * 0.50 + u_mid * 0.22 + u_hover * 0.12) * brightDamp;
 
-  float heart = exp(-normR * normR * (4.4 - u_subBass * 1.55 - u_raveEnergy * 0.6));
+  float heart = exp(-normR * normR * (4.4 - u_subBass * 1.50 - u_raveEnergy * 0.55));
   vec3 heartCol = mix(u_col1, u_col3, 0.24 + u_subBass * 0.20);
-  body += heartCol * heart * (0.10 + u_subBass * 0.48 + u_drop * 0.24 + u_kick * 0.24 + u_raveEnergy * 0.18) * brightDamp;
+  body += heartCol * heart * (0.09 + u_subBass * 0.44 + u_drop * 0.22 + u_kick * 0.22 + u_raveEnergy * 0.16) * brightDamp;
+
+  // Preserve 3D liquid-glass depth shading on bright white/pastel album covers
+  body *= mix(0.84, 1.08, pow(max(z, 0.05), 0.42));
 
   return body;
 }
@@ -577,7 +585,7 @@ void main() {
       vec3 ringTint = mix(u_col2, u_col1, 0.58 - prog * 0.18);
       ringTint = mix(ringTint, u_col3, 0.22 + prog * 0.20);
       vec3 shockRGB = (vec3(wR, wG, wB) * 0.62 + vec3(softHalo)) * mix(ringTint, vec3(1.0), 0.06);
-      aura += shockRGB * env * str * shimmer * 0.44;
+      aura += shockRGB * env * str * shimmer * 0.15;
     }
   }
 
@@ -794,8 +802,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   hideCenterButton = false,
   showAmbientBackground = false,
   className,
-  vibeOverride = 'auto',
-  onVibeStateChange,
+  paused = false,
+  lowPowerMode = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -816,8 +824,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   const dynamicAccentRef = useRef<boolean>(dynamicAccentEnabled);
   const hasTrackCoverRef = useRef<boolean>(hasTrackCover);
   const waveSettingsRef = useRef(waveSettings);
-  const vibeOverrideRef = useRef<OrbVibeOverride>(vibeOverride);
-  const onVibeStateChangeRef = useRef(onVibeStateChange);
+  const pausedRef = useRef<boolean>(paused);
+  const lowPowerRef = useRef<boolean>(lowPowerMode);
   const resumeLoopRef = useRef<(() => void) | null>(null);
   const targetPaletteRef = useRef<AuraPalette>(
     resolveTargetPalette(waveSettings, dynamicAccentEnabled, getCurrentOrbColors(), hasTrackCover)
@@ -836,12 +844,15 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
   }, [effectiveIsPlaying]);
 
   useEffect(() => {
-    vibeOverrideRef.current = vibeOverride;
-  }, [vibeOverride]);
+    pausedRef.current = paused;
+    if (!paused) {
+      resumeLoopRef.current?.();
+    }
+  }, [paused]);
 
   useEffect(() => {
-    onVibeStateChangeRef.current = onVibeStateChange;
-  }, [onVibeStateChange]);
+    lowPowerRef.current = lowPowerMode;
+  }, [lowPowerMode]);
 
   useEffect(() => {
     nowPlayingOpenRef.current = nowPlayingOpen;
@@ -1049,13 +1060,22 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       (/iPad|iPhone|iPod|Android/i.test(navigator.userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
     let dprScale = 1.0;
-    const maxDpr = 1.5;
+    const maxDpr = lowPowerRef.current ? 0.85 : 1.5;
     let currentDpr = Math.min((window.devicePixelRatio || 1) * dprScale, maxDpr);
     let orbCenterNDC: [number, number] = [0, 0];
 
+    const syncOrbCenter = () => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const cx = (rect.left + rect.width * 0.5) / Math.max(1, window.innerWidth);
+      const cy = (rect.top + rect.height * 0.5) / Math.max(1, window.innerHeight);
+      orbCenterNDC = [cx * 2 - 1, 1 - cy * 2];
+    };
+
     const handleResize = () => {
       const rect = container.getBoundingClientRect();
-      currentDpr = Math.min((window.devicePixelRatio || 1) * dprScale, maxDpr);
+      const targetMaxDpr = lowPowerRef.current ? 0.85 : 1.5;
+      currentDpr = Math.min((window.devicePixelRatio || 1) * dprScale, targetMaxDpr);
       const w = Math.max(1, Math.round(rect.width * currentDpr));
       const h = Math.max(1, Math.round(rect.height * currentDpr));
       if (canvas.width !== w || canvas.height !== h) {
@@ -1063,9 +1083,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
         canvas.height = h;
         gl.viewport(0, 0, w, h);
       }
-      const cx = (rect.left + rect.width * 0.5) / Math.max(1, window.innerWidth);
-      const cy = (rect.top + rect.height * 0.5) / Math.max(1, window.innerHeight);
-      orbCenterNDC = [cx * 2 - 1, 1 - cy * 2];
+      syncOrbCenter();
 
       if (bgGl && bgCanvas) {
         const bgMax = isMobileDevice ? 0.5 : 0.6;
@@ -1093,8 +1111,6 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
     let kickImpulse = 0, kickEnvelope = 0, snareImpulse = 0, snareEnvelope = 0;
     let dropEnergy = 0, shortEnergy = 0, longEnergy = 0;
     let beatDensity = 0, intensityEnv = 0.2, raveEnergy = 0, calmBlend = 0.75;
-    let lastVibeEmitTime = 0;
-    let lastEmittedVibe: OrbVibeState | null = null;
     let switchFlash = 0;
     let curPointerX = 0, curPointerY = 0, curHover = 0;
     let playBlend = isPlayingRef.current ? 1 : 0;
@@ -1118,12 +1134,15 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
     let rafId = 0;
     let isInViewport = true;
     let lastTime = performance.now();
+    let lastDrawnTime = 0;
+    let centerSyncFrame = 0;
     let fpsFrames = 0;
     let fpsAccumMs = 0;
     let lastResizeDownscale = 0;
 
     const shouldPauseRender = () =>
       document.visibilityState === 'hidden' ||
+      pausedRef.current ||
       (!showAmbientBackground && (nowPlayingOpenRef.current || zenStageOpenRef.current)) ||
       !isInViewport;
 
@@ -1139,11 +1158,21 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
         return;
       }
 
+      if (lowPowerRef.current && lastDrawnTime > 0 && now - lastDrawnTime < 33) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+      lastDrawnTime = now;
+
+      if (showAmbientBackground && (centerSyncFrame++ % 4 === 0)) {
+        syncOrbCenter();
+      }
+
       const rawDtMs = now - lastTime;
       const dt = Math.min(Math.max(rawDtMs * 0.001, 0.001), 0.05);
       lastTime = now;
 
-      if (rawDtMs > 0 && rawDtMs < 150) {
+      if (!lowPowerRef.current && rawDtMs > 0 && rawDtMs < 150) {
         fpsFrames++;
         fpsAccumMs += rawDtMs;
         if (fpsFrames >= 24) {
@@ -1193,11 +1222,11 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
           rawSnareBand = sumSnare / (Math.max(1, snareEnd - snareStart) * 255);
           rawHigh = sumHigh / (Math.max(1, highEnd - midEnd) * 255);
 
-          targetSub = softClip(shapeDynamic(rawSub * SUB_GAIN, 0.16, 1.75, 1.0), 1.0);
-          targetBass = softClip(shapeDynamic(rawPunch * 1.18, 0.12, 1.55, 1.0), 1.0);
-          targetMid = softClip(shapeDynamic(rawMid * MID_GAIN, 0.025, 1.20, 1.0), 1.0);
-          targetVocal = softClip(shapeDynamic(rawVocal * 1.62, 0.03, 1.20, 1.0), 1.0);
-          targetTreble = softClip(shapeDynamic(rawHigh * HIGH_GAIN, 0.02, 1.15, 1.0), 1.0);
+          targetSub = softClip(shapeDynamic(rawSub * SUB_GAIN, 0.26, 2.15, 1.0), 1.0);
+          targetBass = softClip(shapeDynamic(rawPunch * 1.02, 0.22, 1.90, 1.0), 1.0);
+          targetMid = softClip(shapeDynamic(rawMid * MID_GAIN, 0.05, 1.32, 1.0), 1.0);
+          targetVocal = softClip(shapeDynamic(rawVocal * 1.42, 0.05, 1.30, 1.0), 1.0);
+          targetTreble = softClip(shapeDynamic(rawHigh * HIGH_GAIN, 0.035, 1.25, 1.0), 1.0);
 
           for (let b = 0; b < 16; b++) {
             const [s, e] = BAND_RANGES[b];
@@ -1237,7 +1266,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       kickCooldown = Math.max(0, kickCooldown - dt);
       snareCooldown = Math.max(0, snareCooldown - dt);
 
-      const lowEnergy = rawSub * 0.65 + rawPunch * 0.35;
+      const lowEnergy = rawSub * 0.72 + rawPunch * 0.28;
       const flux = Math.max(0, lowEnergy - prevLowEnergy);
       prevLowEnergy = lowEnergy;
 
@@ -1266,23 +1295,22 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       snareHistory[histIdx] = snareFlux;
       histIdx = (histIdx + 1) % HISTORY_LEN;
 
-      beatDensity *= Math.exp(-dt * 0.45);
+      beatDensity *= Math.exp(-dt * 0.55);
       if (isPlayingRef.current) {
-        const fluxGate = Math.max(0.022 * KICK_GATE_MULT, meanFlux + 1.45 * KICK_GATE_MULT * stdFlux);
-        const sustainedDropPunch = lowEnergy > meanLow * 1.03 && flux > 0.016 && targetSub > 0.42;
-        if (kickCooldown <= 0 && lowEnergy > 0.16 && (flux > fluxGate || sustainedDropPunch)) {
-          const strength = Math.max(0.45, Math.min(1.15, flux * 5.2 + targetSub * 0.56 + targetBass * 0.24));
+        const fluxGate = Math.max(0.052 * KICK_GATE_MULT, meanFlux + 1.95 * KICK_GATE_MULT * stdFlux);
+        if (kickCooldown <= 0 && lowEnergy > 0.42 && flux > fluxGate && lowEnergy > meanLow * 1.08) {
+          const strength = Math.max(0.45, Math.min(1.05, flux * 3.8 + targetSub * 0.48));
           triggerShock(strength);
           kickImpulse = Math.max(kickImpulse, strength);
-          beatDensity = Math.min(2.2, beatDensity + 0.34);
-          kickCooldown = 0.21;
+          beatDensity = Math.min(2.0, beatDensity + 0.26);
+          kickCooldown = 0.34;
         }
 
-        if (snareCooldown <= 0 && snareFlux > Math.max(0.024, meanSnareH * 1.85) && rawSnareBand > 0.11) {
-          const sStrength = Math.max(0.35, Math.min(1.05, snareFlux * 6.5));
+        if (snareCooldown <= 0 && snareFlux > Math.max(0.042, meanSnareH * 2.1) && rawSnareBand > 0.22) {
+          const sStrength = Math.max(0.35, Math.min(1.0, snareFlux * 5.8));
           snareImpulse = Math.max(snareImpulse, sStrength);
-          beatDensity = Math.min(2.2, beatDensity + 0.16);
-          snareCooldown = 0.16;
+          beatDensity = Math.min(2.0, beatDensity + 0.12);
+          snareCooldown = 0.24;
         }
       }
 
@@ -1328,52 +1356,29 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       curPointerY += (pointerTargetRef.current[1] - curPointerY) * ptrLerp;
       curHover += (hoverTargetRef.current - curHover) * (1 - Math.exp(-dt * 6.5));
 
-      const instantEnergy = targetSub * 0.52 + targetBass * 0.28 + targetMid * 0.14 + targetTreble * 0.06;
+      const instantEnergy = targetSub * 0.50 + targetBass * 0.26 + targetMid * 0.16 + targetTreble * 0.08;
       shortEnergy += (instantEnergy - shortEnergy) * (1 - Math.exp(-dt * 4.4));
       longEnergy += (instantEnergy - longEnergy) * (1 - Math.exp(-dt * 0.42));
-      const energySurge = Math.max(0, Math.min(1, (shortEnergy - longEnergy) * 2.5));
-      const sustainedPressure = smoothstep(0.20, 0.66, shortEnergy) * Math.max(targetSub, targetBass * 0.85);
-      const dropTarget = Math.max(0, Math.min(1.35, (sustainedPressure * 0.90 + energySurge * 0.72) * DROP_GLOW_BOOST));
-      dropEnergy += (dropTarget - dropEnergy) * (1 - Math.exp(-dt * (dropTarget > dropEnergy ? 6.0 : 1.7)));
+      const energySurge = Math.max(0, Math.min(1, (shortEnergy - longEnergy) * 2.4));
+      const sustainedPressure = smoothstep(0.36, 0.78, shortEnergy) * Math.max(targetSub, targetBass * 0.8);
+      const dropTarget = Math.max(0, Math.min(1.2, (sustainedPressure * 0.85 + energySurge * 0.60) * DROP_GLOW_BOOST));
+      dropEnergy += (dropTarget - dropEnergy) * (1 - Math.exp(-dt * (dropTarget > dropEnergy ? 5.5 : 1.6)));
 
-      // Adaptive Calm / Groove / Drive / Drop classifier + Vibe override
+      // 100% Automatic Mood/Energy Adaptation (Calm <-> Groove <-> Drive <-> Rave Drop)
       const beatFactor = Math.max(0, Math.min(1, beatDensity / 1.15));
-      const override = vibeOverrideRef.current;
-      let targetIntensity = Math.max(0.08, Math.min(1.35, shortEnergy * 0.78 + dropEnergy * 0.45 + beatFactor * 0.34));
-      let targetRave = smoothstep(0.30, 0.76, dropEnergy * 0.65 + beatFactor * 0.48 + kickEnvelope * 0.28);
-      let targetCalm = 1.0 - smoothstep(0.14, 0.42, shortEnergy * 0.65 + beatFactor * 0.55 + kickEnvelope * 0.35);
+      let targetIntensity = Math.max(0.06, Math.min(1.15, shortEnergy * 0.72 + dropEnergy * 0.38 + beatFactor * 0.26));
+      let targetRave = smoothstep(0.44, 0.84, dropEnergy * 0.62 + beatFactor * 0.42 + kickEnvelope * 0.22);
+      let targetCalm = 1.0 - smoothstep(0.18, 0.48, shortEnergy * 0.65 + beatFactor * 0.55 + kickEnvelope * 0.30);
 
       if (!isPlayingRef.current) {
-        targetIntensity = 0.10;
+        targetIntensity = 0.08;
         targetRave = 0.0;
         targetCalm = 1.0;
-      } else if (override === 'rave') {
-        targetIntensity = Math.max(0.85, targetIntensity);
-        targetRave = Math.max(0.75, targetRave);
-        targetCalm = Math.min(0.08, targetCalm);
-      } else if (override === 'chill') {
-        targetIntensity = Math.min(0.42, targetIntensity);
-        targetRave = 0.0;
-        targetCalm = Math.max(0.76, targetCalm);
       }
 
       intensityEnv += (targetIntensity - intensityEnv) * (1 - Math.exp(-dt * 3.8));
-      raveEnergy += (targetRave - raveEnergy) * (1 - Math.exp(-dt * (targetRave > raveEnergy ? 4.2 : 1.5)));
-      calmBlend += (targetCalm - calmBlend) * (1 - Math.exp(-dt * (targetCalm > calmBlend ? 1.8 : 3.5)));
-
-      let nextVibe: OrbVibeState = 'calm';
-      if (isPlayingRef.current) {
-        if (override === 'chill') nextVibe = 'calm';
-        else if (override === 'rave') nextVibe = 'drop';
-        else if (raveEnergy > 0.62 || dropEnergy > 0.68) nextVibe = 'drop';
-        else if (raveEnergy > 0.30 || beatFactor > 0.44 || shortEnergy > 0.44) nextVibe = 'drive';
-        else if (calmBlend < 0.55) nextVibe = 'groove';
-      }
-      if (nextVibe !== lastEmittedVibe && now - lastVibeEmitTime > 320) {
-        lastEmittedVibe = nextVibe;
-        lastVibeEmitTime = now;
-        onVibeStateChangeRef.current?.(nextVibe);
-      }
+      raveEnergy += (targetRave - raveEnergy) * (1 - Math.exp(-dt * (targetRave > raveEnergy ? 4.0 : 1.4)));
+      calmBlend += (targetCalm - calmBlend) * (1 - Math.exp(-dt * (targetCalm > calmBlend ? 1.8 : 3.2)));
 
       const targetPal = targetPaletteRef.current;
       const targetShape = targetShapeRef.current;
@@ -1482,7 +1487,8 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
       gl.uniform3fv(partLoc.col1, curCol1);
       gl.uniform3fv(partLoc.col2, curCol2);
       gl.uniform3fv(partLoc.col3, curCol3);
-      gl.drawArrays(gl.POINTS, 0, PARTICLE_COUNT);
+      const activeParticleCount = lowPowerRef.current ? Math.floor(PARTICLE_COUNT / 2) : PARTICLE_COUNT;
+      gl.drawArrays(gl.POINTS, 0, activeParticleCount);
       gl.bindVertexArray(null);
 
       if (!shouldPauseRender()) {
@@ -1495,6 +1501,7 @@ export const WaveVisualizerOrb: React.FC<WaveVisualizerOrbProps> = ({
     const startRenderLoop = () => {
       if (rafId === 0 && !shouldPauseRender()) {
         lastTime = performance.now();
+        lastDrawnTime = 0;
         rafId = requestAnimationFrame(render);
       }
     };

@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Play,
   Pause,
@@ -7,16 +9,12 @@ import {
   Heart,
   X,
   Disc,
-  Radio,
   Mic2,
-  Sparkles,
-  Flame,
-  Waves,
 } from 'lucide-react';
 import { useWindowStore } from '../store/windowStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLyricsStore } from '../store/lyricsStore';
-import { WaveVisualizerOrb, type OrbVibeOverride, type OrbVibeState } from './WaveVisualizerOrb';
+import { WaveVisualizerOrb } from './WaveVisualizerOrb';
 import { formatCoverUrl } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 import { getCurrentAudioTime } from '../utils/audioBridge';
@@ -30,12 +28,15 @@ export function ZenStageModal() {
 
 function ZenStageContent({ onClose }: { onClose: () => void }) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const queue = usePlayerStore((s) => s.queue);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const waveMode = usePlayerStore((s) => s.waveMode);
   const playbackSource = usePlayerStore((s) => s.playbackSource);
   const likedIds = usePlayerStore((s) => s.likedIds);
 
   const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const playTrack = usePlayerStore((s) => s.playTrack);
   const playNext = usePlayerStore((s) => s.playNext);
   const playPrev = usePlayerStore((s) => s.playPrev);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
@@ -47,8 +48,11 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showLyrics, setShowLyrics] = useState(true);
   const [heartPop, setHeartPop] = useState(false);
-  const [vibeOverride, setVibeOverride] = useState<OrbVibeOverride>('auto');
-  const [detectedVibe, setDetectedVibe] = useState<OrbVibeState>('calm');
+  const [slideDir, setSlideDir] = useState<'next' | 'prev'>('next');
+
+  const idleTimerRef = useRef<number | null>(null);
+  const prevTrackIdRef = useRef<string | undefined>(currentTrack?.id);
+  const prevQueueIndexRef = useRef<number>(queueIndex);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const isDismissingRef = useRef(false);
@@ -169,8 +173,38 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
     }
   };
 
+  // Track directional transition (for spatial track card & queue horizon motion)
+  useEffect(() => {
+    const prevId = prevTrackIdRef.current;
+    const prevIdx = prevQueueIndexRef.current;
+    if (currentTrack?.id && prevId && currentTrack.id !== prevId) {
+      setSlideDir(queueIndex < prevIdx ? 'prev' : 'next');
+    }
+    prevTrackIdRef.current = currentTrack?.id;
+    prevQueueIndexRef.current = queueIndex;
+  }, [currentTrack?.id, queueIndex]);
+
+  // Subtle auto-dimming of chrome controls when mouse is idle
+  const bumpControlsActivity = () => {
+    setControlsVisible(true);
+    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    idleTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, 3200);
+  };
+
+  useEffect(() => {
+    bumpControlsActivity();
+    return () => {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    };
+  }, []);
+
   const coverUrl = currentTrack?.cover_uri ? formatCoverUrl(currentTrack.cover_uri, '200x200') : null;
   const trackLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
+
+  const prevQueueTrack = queueIndex > 0 && queue[queueIndex - 1] ? queue[queueIndex - 1] : null;
+  const upcomingTracks = queue.slice(queueIndex + 1, queueIndex + 3);
 
   const lines = lyrics?.is_synced ? lyrics.lines : [];
   const hasSyncedLyrics = showLyrics && lines.length > 0 && activeLineIndex >= 0 && activeLineIndex < lines.length;
@@ -184,24 +218,6 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
   const activeWords = activeLine ? activeLine.text.trim().split(/\s+/) : [];
   const useWordStagger = activeWords.length > 0 && activeWords.length <= 16;
 
-  const vibeStateLabel =
-    vibeOverride === 'rave'
-      ? 'Рейв'
-      : vibeOverride === 'chill'
-      ? 'Чилл'
-      : detectedVibe === 'drop'
-      ? 'ДРОП'
-      : detectedVibe === 'drive'
-      ? 'Драйв'
-      : detectedVibe === 'groove'
-      ? 'Ритм'
-      : 'Спокойствие';
-
-  const cycleVibeOverride = () => {
-    triggerHaptic('selection');
-    setVibeOverride((prev) => (prev === 'auto' ? 'rave' : prev === 'rave' ? 'chill' : 'auto'));
-  };
-
   const handleOrbToggle = () => {
     triggerHaptic('light');
     if (!currentTrack && !isPlaying) {
@@ -211,71 +227,44 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const handleEmptySpaceMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isTauri() || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, a, input, [data-no-drag]')) return;
+    getCurrentWindow().startDragging().catch(() => {});
+  };
+
+  const handleEmptySpaceDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isTauri()) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, a, input, [data-no-drag]')) return;
+    getCurrentWindow().toggleMaximize().catch(() => {});
+  };
+
   return (
     <div
       ref={rootRef}
-      className="fixed inset-0 z-[96] bg-[#0B0E17] text-white flex flex-col justify-between overflow-hidden select-none animate-fade-in"
-      onMouseMove={() => setControlsVisible(true)}
+      className="fixed inset-0 z-[96] bg-[#07090F] text-white grid grid-rows-[auto_1fr_auto] overflow-hidden select-none animate-fade-in"
+      onMouseMove={bumpControlsActivity}
+      onMouseDown={handleEmptySpaceMouseDown}
+      onDoubleClick={handleEmptySpaceDoubleClick}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
     >
-      {/* Mobile swipe-down affordance bar (always above nebula canvas) */}
-      <div className="sm:hidden relative z-30 flex justify-center pt-[max(10px,var(--sat,0px))] pointer-events-none">
+      {/* Mobile swipe-down affordance bar */}
+      <div className="sm:hidden fixed top-0 left-0 right-0 z-30 flex justify-center pt-[max(10px,var(--sat,0px))] pointer-events-none">
         <span className="w-10 h-1 rounded-full bg-white/30" />
       </div>
 
-      {/* Top Minimal Header — higher z-30 guarantees Close button ALWAYS stays above <main>'s fixed WebGL nebula */}
+      {/* Top Minimal Translucent Controls Only (No status/mode clutter) */}
       <header
-        className={`relative z-30 flex items-center justify-between px-4 sm:px-8 pt-2 sm:pt-[max(16px,calc(var(--sat,0px)+10px))] pb-2 transition-opacity duration-300 ${
-          controlsVisible ? 'opacity-100' : 'opacity-80 hover:opacity-100'
+        className={`relative z-30 flex items-center justify-end px-4 sm:px-7 pt-2 sm:pt-[max(14px,calc(var(--sat,0px)+8px))] pb-1 transition-opacity duration-500 ${
+          controlsVisible ? 'opacity-90' : 'opacity-25 hover:opacity-100'
         }`}
       >
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.08] border border-white/[0.12] backdrop-blur-md">
-          <Radio size={13} className={detectedVibe === 'drop' || vibeOverride === 'rave' ? 'text-accent animate-ping' : 'text-accent animate-pulse'} />
-          <span className="font-label text-xs font-semibold text-white/95">
-            {waveMode ? 'Живое Ядро · Волна' : `Живое Ядро · ${playbackSource || 'YM'}`}
-          </span>
-          <span className="text-white/30">·</span>
-          <span
-            className={`font-label text-[11px] font-bold ${
-              detectedVibe === 'drop' || vibeOverride === 'rave'
-                ? 'text-accent'
-                : vibeOverride === 'chill'
-                ? 'text-cyan-300'
-                : 'text-white/75'
-            }`}
-          >
-            {vibeStateLabel}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={cycleVibeOverride}
-            title="Режим энергии: Авто / Рейв / Чилл"
-            className={`min-h-[38px] px-3 py-1.5 rounded-full inline-flex items-center gap-1.5 border text-xs font-semibold spring-press cursor-pointer backdrop-blur-md ${
-              vibeOverride === 'rave'
-                ? 'bg-accent/25 border-accent/55 text-white shadow-[0_0_16px_rgba(var(--accent-rgb),0.35)]'
-                : vibeOverride === 'chill'
-                ? 'bg-cyan-400/15 border-cyan-300/40 text-cyan-100'
-                : 'bg-white/[0.08] border-white/[0.12] text-white/85 hover:text-white'
-            }`}
-          >
-            {vibeOverride === 'rave' ? (
-              <Flame size={14} className="text-accent" />
-            ) : vibeOverride === 'chill' ? (
-              <Waves size={14} className="text-cyan-300" />
-            ) : (
-              <Sparkles size={14} className="text-accent" />
-            )}
-            <span>
-              {vibeOverride === 'auto' ? 'Авто' : vibeOverride === 'rave' ? 'Рейв' : 'Чилл'}
-            </span>
-          </button>
-
+        <div data-no-drag className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -284,10 +273,10 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
             }}
             aria-pressed={showLyrics}
             title={showLyrics ? 'Скрыть текст' : 'Показать текст'}
-            className={`min-h-[38px] px-3 py-1.5 rounded-full inline-flex items-center gap-1.5 border text-xs font-semibold spring-press cursor-pointer backdrop-blur-md ${
+            className={`w-9 h-9 sm:w-auto sm:h-9 sm:px-3 rounded-full inline-flex items-center justify-center gap-1.5 border text-xs font-medium spring-press cursor-pointer backdrop-blur-md transition-colors ${
               showLyrics
-                ? 'bg-accent/20 border-accent/45 text-white'
-                : 'bg-white/[0.08] border-white/[0.12] text-white/75 hover:text-white'
+                ? 'bg-white/[0.08] border-white/[0.16] text-white'
+                : 'bg-white/[0.04] border-white/[0.08] text-white/55 hover:text-white'
             }`}
           >
             <Mic2 size={14} />
@@ -301,57 +290,50 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
               onClose();
             }}
             aria-label="Выйти из режима Живое ядро"
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/[0.11] hover:bg-white/[0.18] border border-white/[0.16] text-xs font-bold text-white spring-press cursor-pointer backdrop-blur-md shadow-lg"
+            title="Выйти (Esc)"
+            className="w-9 h-9 sm:w-auto sm:h-9 sm:px-3 rounded-full inline-flex items-center justify-center gap-1.5 bg-white/[0.05] hover:bg-white/[0.13] border border-white/[0.10] text-xs font-medium text-white/80 hover:text-white spring-press cursor-pointer backdrop-blur-md"
           >
-            <X size={16} />
-            <span>Выйти</span>
+            <X size={15} />
+            <span className="hidden sm:inline">Выйти</span>
           </button>
         </div>
       </header>
 
-      {/* Center Stage: Fullscreen Nebula Background + Interactive 3D Orb + Kinetic Lyrics */}
-      <main
-        className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-5 lg:px-10 gap-3 sm:gap-5 lg:gap-6"
-        onClick={() => setControlsVisible((v) => !v)}
-      >
-        <div
-          className={`w-full transition-[max-width] duration-300 ${
-            hasSyncedLyrics
-              ? 'max-w-[min(320px,68vw)] sm:max-w-[min(460px,46vh)] lg:max-w-[min(560px,52vh)] xl:max-w-[min(640px,56vh)]'
-              : 'max-w-[min(420px,78vw)] sm:max-w-[min(540px,56vh)] lg:max-w-[min(660px,64vh)] xl:max-w-[min(740px,68vh)]'
-          }`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <WaveVisualizerOrb
-            onTogglePlay={handleOrbToggle}
-            isPlaying={isPlaying}
-            hideCenterButton={true}
-            showAmbientBackground={true}
-            vibeOverride={vibeOverride}
-            onVibeStateChange={setDetectedVibe}
-            className="max-w-full"
-          />
+      {/* Center Stage: Strictly Fixed Orb Slot + Independent Kinetic Lyrics Slot */}
+      <main className="relative z-10 min-h-0 flex flex-col items-center justify-between px-5 lg:px-10 pt-[1vh] pb-2">
+        {/* Fixed Orb Slot (position & size NEVER shift with or without lyrics) */}
+        <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+          <div
+            data-no-drag
+            className="w-[min(275px,62vw,34vh)] sm:w-[min(390px,42vh)] lg:w-[min(450px,46vh)] xl:w-[min(510px,50vh)] aspect-square flex items-center justify-center"
+          >
+            <WaveVisualizerOrb
+              onTogglePlay={handleOrbToggle}
+              isPlaying={isPlaying}
+              hideCenterButton={true}
+              showAmbientBackground={true}
+              className="max-w-full"
+            />
+          </div>
         </div>
 
-        {/* Animated 3-Line Kinetic Lyrics Cinema & Track Medallion */}
-        <div className="relative z-20 max-w-2xl lg:max-w-4xl xl:max-w-5xl w-full flex flex-col items-center text-center gap-3 lg:gap-4 pointer-events-none">
+        {/* Dedicated Spatial Lyrics Slot (fixed height, never moves the orb or collides with bottom dock) */}
+        <div className="relative z-20 h-[92px] sm:h-[114px] lg:h-[132px] shrink-0 max-w-2xl lg:max-w-4xl xl:max-w-5xl w-full flex flex-col items-center justify-center text-center pointer-events-none px-2">
           {hasSyncedLyrics && activeLine && (
-            <div className="w-full min-h-[104px] sm:min-h-[124px] lg:min-h-[146px] flex flex-col items-center justify-center gap-1.5 lg:gap-2.5 px-2">
-              <p
-                className="font-title text-xs sm:text-sm lg:text-base xl:text-lg text-white/35 line-clamp-1 transition-opacity duration-300 min-h-[18px]"
-              >
+            <div className="w-full flex flex-col items-center justify-center gap-1.5 lg:gap-2">
+              <p className="font-title text-xs sm:text-sm lg:text-base text-white/35 line-clamp-1 transition-opacity duration-300 min-h-[18px]">
                 {prevLineText || '\u00A0'}
               </p>
 
               <div
                 key={`zen-line-${activeLineIndex}`}
-                className="animate-zen-lyric-enter flex flex-col items-center gap-2 lg:gap-3 max-w-full"
+                className="animate-zen-lyric-enter flex flex-col items-center gap-1.5 lg:gap-2.5 max-w-full"
               >
                 <p
-                  className="font-title text-xl sm:text-3xl lg:text-4xl xl:text-[42px] font-extrabold text-white leading-snug tracking-tight"
+                  className="font-title text-lg sm:text-2xl lg:text-3xl xl:text-[38px] font-extrabold text-white leading-snug tracking-tight"
                   style={{
                     textShadow:
-                      '0 0 28px rgba(var(--accent-rgb), 0.55), 0 4px 20px rgba(0, 0, 0, 0.85)',
+                      '0 0 28px rgba(var(--accent-rgb), 0.50), 0 4px 20px rgba(0, 0, 0, 0.85)',
                   }}
                 >
                   {useWordStagger
@@ -369,7 +351,7 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
                     : activeLine.text}
                 </p>
 
-                <div className="w-24 sm:w-32 lg:w-44 h-[2px] lg:h-[3px] rounded-full bg-white/[0.12] overflow-hidden">
+                <div className="w-24 sm:w-32 lg:w-40 h-[2px] rounded-full bg-white/[0.10] overflow-hidden">
                   <div
                     key={`zen-prog-${activeLineIndex}`}
                     className="h-full w-full rounded-full bg-accent animate-zen-progress"
@@ -382,100 +364,176 @@ function ZenStageContent({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              <p
-                className="font-title text-xs sm:text-sm lg:text-base xl:text-lg text-white/45 line-clamp-1 transition-opacity duration-300 min-h-[18px]"
-              >
+              <p className="font-title text-xs sm:text-sm lg:text-base text-white/42 line-clamp-1 transition-opacity duration-300 min-h-[18px]">
                 {nextLine?.text || '\u00A0'}
               </p>
-            </div>
-          )}
-
-          {currentTrack && (
-            <div className="inline-flex items-center gap-3 lg:gap-3.5 px-4 lg:px-5 py-2 lg:py-2.5 rounded-full glass-surface border border-white/[0.1] max-w-full">
-              <div className="w-8 h-8 lg:w-10 lg:h-10 rounded-full overflow-hidden bg-dark-surface-container border border-white/15 shrink-0 flex items-center justify-center">
-                {coverUrl ? (
-                  <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
-                ) : (
-                  <Disc size={16} className="text-accent" />
-                )}
-              </div>
-              <div className="min-w-0 text-left">
-                <div className="font-title text-xs sm:text-sm lg:text-base font-bold text-white truncate max-w-[210px] sm:max-w-xs lg:max-w-md">
-                  {currentTrack.title}
-                </div>
-                <div className="text-[11px] lg:text-xs text-white/65 truncate max-w-[210px] sm:max-w-xs lg:max-w-md">
-                  {currentTrack.artists.join(', ')}
-                </div>
-              </div>
             </div>
           )}
         </div>
       </main>
 
-      {/* Bottom Floating Glass Transport Bar — z-30 keeps controls crisp above nebula */}
+      {/* Bottom Spatial Horizon: Queue Ghosts + Space-Fused Track Card & Compact Controls */}
       <footer
-        className={`relative z-30 flex items-center justify-center px-4 pb-[calc(20px+var(--sab,0px))] pt-2 transition-opacity duration-300 ${
-          controlsVisible ? 'opacity-100' : 'opacity-65 hover:opacity-100'
+        className={`relative z-30 shrink-0 px-4 pb-[calc(18px+var(--sab,0px))] pt-1 flex items-center justify-center transition-opacity duration-500 ${
+          controlsVisible ? 'opacity-100' : 'opacity-70 hover:opacity-100'
         }`}
       >
-        <div className="inline-flex items-center gap-3 sm:gap-4 lg:gap-5 px-5 lg:px-7 py-2.5 lg:py-3 rounded-full glass-surface border border-white/[0.12]">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              playPrev();
-            }}
-            aria-label="Предыдущий трек"
-            className="w-9 h-9 lg:w-10 lg:h-10 rounded-full flex items-center justify-center text-white/80 hover:text-white spring-press cursor-pointer"
-          >
-            <SkipBack size={19} fill="currentColor" />
-          </button>
+        <div data-no-drag className="flex items-center justify-center gap-2 sm:gap-3.5 max-w-full">
+          {/* Previous Queue Track Ghost */}
+          {prevQueueTrack && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                playPrev();
+              }}
+              title={`Назад: ${prevQueueTrack.title}`}
+              className="group relative hidden sm:flex w-9 h-9 lg:w-10 lg:h-10 rounded-xl overflow-hidden border border-white/[0.12] bg-white/[0.04] opacity-40 hover:opacity-95 scale-90 hover:scale-100 transition-all duration-300 cursor-pointer shrink-0 items-center justify-center backdrop-blur-md"
+            >
+              {prevQueueTrack.cover_uri ? (
+                <img
+                  src={formatCoverUrl(prevQueueTrack.cover_uri, '100x100')}
+                  alt={prevQueueTrack.title}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Disc size={14} className="text-white/60" />
+              )}
+              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded-md bg-[#0B0E17]/90 border border-white/15 text-[10px] font-medium text-white/90 shadow-lg">
+                {prevQueueTrack.title}
+              </span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={handleOrbToggle}
-            aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
-            className="w-12 h-12 lg:w-14 lg:h-14 rounded-full bg-accent text-white flex items-center justify-center shadow-[0_6px_22px_rgba(var(--accent-rgb),0.55)] spring-press cursor-pointer"
+          {/* Center Space-Fused Capsule (Track Card illuminated by space + compact controls) */}
+          <div
+            className="inline-flex items-center gap-2.5 sm:gap-3.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-full border border-white/[0.12] backdrop-blur-md max-w-[calc(100vw-24px)]"
+            style={{
+              background:
+                'radial-gradient(ellipse 85% 95% at 50% 0%, rgba(var(--accent-rgb), 0.22) 0%, rgba(255, 255, 255, 0.04) 72%)',
+              boxShadow:
+                'inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 12px 32px -10px rgba(0, 0, 0, 0.45), 0 0 28px -12px rgba(var(--accent-rgb), 0.36)',
+            }}
           >
-            {isPlaying ? (
-              <Pause size={21} fill="currentColor" />
-            ) : (
-              <Play size={21} fill="currentColor" className="ml-0.5" />
+            {currentTrack && (
+              <div
+                key={`zen-track-${currentTrack.id}`}
+                className={`inline-flex items-center gap-2.5 min-w-0 ${
+                  slideDir === 'prev' ? 'animate-zen-slide-prev' : 'animate-zen-slide-next'
+                }`}
+              >
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden bg-white/[0.06] border border-white/15 shrink-0 flex items-center justify-center">
+                  {coverUrl ? (
+                    <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
+                  ) : (
+                    <Disc size={15} className="text-accent" />
+                  )}
+                </div>
+                <div className="min-w-0 text-left pr-0.5">
+                  <div className="font-title text-xs sm:text-[13px] font-bold text-white truncate max-w-[115px] sm:max-w-[190px] lg:max-w-[230px]">
+                    {currentTrack.title}
+                  </div>
+                  <div className="text-[11px] text-white/60 truncate max-w-[115px] sm:max-w-[190px] lg:max-w-[230px]">
+                    {currentTrack.artists.join(', ')}
+                  </div>
+                </div>
+              </div>
             )}
-          </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              playNext();
-            }}
-            aria-label="Следующий трек"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-white/80 hover:text-white spring-press cursor-pointer"
-          >
-            <SkipForward size={19} fill="currentColor" />
-          </button>
+            {currentTrack && <div className="w-px h-5 bg-white/[0.12] shrink-0" />}
 
-          {currentTrack && (
-            <>
-              <div className="w-px h-5 bg-white/[0.12]" />
+            {/* Compact Space-Integrated Transport */}
+            <div className="inline-flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
-                  triggerHaptic('like');
-                  setHeartPop(true);
-                  setTimeout(() => setHeartPop(false), 380);
-                  toggleLike(currentTrack);
+                  triggerHaptic('light');
+                  playPrev();
                 }}
-                aria-label={trackLiked ? 'Убрать из любимого' : 'Нравится'}
-                className={`w-9 h-9 rounded-full flex items-center justify-center spring-press cursor-pointer ${
-                  heartPop ? 'animate-heart-pop' : ''
-                } ${trackLiked ? 'text-accent' : 'text-white/70 hover:text-white'}`}
+                aria-label="Предыдущий трек"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/75 hover:text-white spring-press cursor-pointer"
               >
-                <Heart size={18} fill={trackLiked ? 'currentColor' : 'none'} />
+                <SkipBack size={16} fill="currentColor" />
               </button>
-            </>
-          )}
+
+              <button
+                type="button"
+                onClick={handleOrbToggle}
+                aria-label={isPlaying ? 'Пауза' : 'Воспроизвести'}
+                className="w-9 h-9 rounded-full bg-accent/85 hover:bg-accent text-white flex items-center justify-center border border-white/25 shadow-[0_0_18px_rgba(var(--accent-rgb),0.50)] spring-press cursor-pointer"
+              >
+                {isPlaying ? (
+                  <Pause size={16} fill="currentColor" />
+                ) : (
+                  <Play size={16} fill="currentColor" className="ml-0.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  playNext();
+                }}
+                aria-label="Следующий трек"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/75 hover:text-white spring-press cursor-pointer"
+              >
+                <SkipForward size={16} fill="currentColor" />
+              </button>
+
+              {currentTrack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('like');
+                    setHeartPop(true);
+                    setTimeout(() => setHeartPop(false), 380);
+                    toggleLike(currentTrack);
+                  }}
+                  aria-label={trackLiked ? 'Убрать из любимого' : 'Нравится'}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center spring-press cursor-pointer ${
+                    heartPop ? 'animate-heart-pop' : ''
+                  } ${trackLiked ? 'text-accent' : 'text-white/65 hover:text-white'}`}
+                >
+                  <Heart size={15} fill={trackLiked ? 'currentColor' : 'none'} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Upcoming Spatial Queue Horizon (woven right into space, slide transition on change) */}
+          {upcomingTracks.map((nextTrack, offset) => {
+            const targetIndex = queueIndex + 1 + offset;
+            return (
+              <button
+                key={`${nextTrack.id}-${targetIndex}`}
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  playTrack(nextTrack, queue, targetIndex, waveMode, playbackSource);
+                }}
+                title={`Далее: ${nextTrack.title}`}
+                className={`group relative rounded-xl overflow-hidden border border-white/[0.12] bg-white/[0.04] transition-all duration-300 cursor-pointer shrink-0 items-center justify-center backdrop-blur-md ${
+                  offset === 0
+                    ? 'hidden sm:flex w-9 h-9 lg:w-10 lg:h-10 opacity-45 hover:opacity-95 scale-95 hover:scale-105'
+                    : 'hidden md:flex w-8 h-8 lg:w-9 lg:h-9 opacity-25 hover:opacity-85 scale-90 hover:scale-100'
+                }`}
+              >
+                {nextTrack.cover_uri ? (
+                  <img
+                    src={formatCoverUrl(nextTrack.cover_uri, '100x100')}
+                    alt={nextTrack.title}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Disc size={13} className="text-white/55" />
+                )}
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded-md bg-[#0B0E17]/90 border border-white/15 text-[10px] font-medium text-white/90 shadow-lg">
+                  {nextTrack.title}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </footer>
     </div>

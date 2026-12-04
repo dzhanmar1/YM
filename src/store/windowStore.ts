@@ -35,6 +35,7 @@ interface WindowState {
   hapticsEnabled: boolean;
   sidebarCollapsed: boolean;
   dynamicAccentEnabled: boolean;
+  winterSnowEnabled: boolean;
   crossfadeSeconds: CrossfadeDuration;
   normalizeVolume: boolean;
   discordRpcEnabled: boolean;
@@ -58,6 +59,7 @@ interface WindowState {
   setHapticsEnabled: (enabled: boolean) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setDynamicAccentEnabled: (enabled: boolean) => void;
+  setWinterSnowEnabled: (enabled: boolean) => void;
   setCrossfadeSeconds: (seconds: CrossfadeDuration) => void;
   setNormalizeVolume: (enabled: boolean) => void;
   setDiscordRpcEnabled: (enabled: boolean) => void;
@@ -119,6 +121,14 @@ export const useWindowStore = create<WindowState>((set, get) => ({
       localStorage.setItem('ym_dynamic_accent_enabled', String(dynamicAccentEnabled));
     } catch {}
     set({ dynamicAccentEnabled });
+  },
+  winterSnowEnabled:
+    typeof window !== 'undefined' ? localStorage.getItem('ym_winter_snow_enabled') !== 'false' : true,
+  setWinterSnowEnabled: (winterSnowEnabled: boolean) => {
+    try {
+      localStorage.setItem('ym_winter_snow_enabled', String(winterSnowEnabled));
+    } catch {}
+    set({ winterSnowEnabled });
   },
   crossfadeSeconds: readSavedCrossfade(),
   setCrossfadeSeconds: (crossfadeSeconds: CrossfadeDuration) => {

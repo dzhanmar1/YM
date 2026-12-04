@@ -14,6 +14,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { WhatsNewModal } from './components/WhatsNewModal';
 import { YearRecapModal } from './components/YearRecapModal';
 import { ZenStageModal } from './components/ZenStageModal';
+import { WinterSnowOverlay } from './components/WinterSnowOverlay';
 import { BottomNav } from './components/mobile/BottomNav';
 import { MobileMiniPlayer } from './components/mobile/MobileMiniPlayer';
 import { LandingPage } from './pages/LandingPage';
@@ -59,6 +60,7 @@ export function App() {
   const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
   const zenStageOpen = useWindowStore((s) => s.zenStageOpen);
   const setZenStageOpen = useWindowStore((s) => s.setZenStageOpen);
+  const winterSnowEnabled = useWindowStore((s) => s.winterSnowEnabled);
   const settingsOpen = useWindowStore((s) => s.settingsOpen);
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
   const waveSettingsOpen = useWindowStore((s) => s.waveSettingsOpen);
@@ -321,8 +323,24 @@ export function App() {
     setRootTab(tab);
   };
 
+  const showWinterAtmosphere = winterSnowEnabled && !zenStageOpen;
+
   return (
-    <div className="flex flex-col h-[100dvh] w-screen overflow-hidden bg-dark-surface text-dark-on-surface relative select-none">
+    <div
+      className={`flex flex-col h-[100dvh] w-screen overflow-hidden bg-dark-surface text-dark-on-surface relative select-none ${
+        showWinterAtmosphere ? 'ym-winter-frost' : ''
+      }`}
+    >
+      {showWinterAtmosphere && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed top-0 left-0 right-0 h-[2px] z-[46] ym-shell-frost"
+          />
+          <WinterSnowOverlay />
+        </>
+      )}
+
       {/* Subtle Dynamic Cover Ambient Top Glow (Zero-blur GPU gradient) */}
       <div
         aria-hidden="true"
@@ -372,7 +390,10 @@ export function App() {
             }`}
             aria-hidden={currentTab !== 'landing' || Boolean(topDetail)}
           >
-            <LandingPage onSelectTab={handleSelectTab} />
+            <LandingPage
+              onSelectTab={handleSelectTab}
+              isActive={currentTab === 'landing' && !topDetail}
+            />
           </div>
 
           <div
