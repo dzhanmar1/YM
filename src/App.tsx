@@ -335,7 +335,7 @@ export function App() {
         <>
           <div
             aria-hidden="true"
-            className="pointer-events-none fixed top-0 left-0 right-0 h-[5px] z-[46] ym-shell-frost"
+            className="pointer-events-none fixed top-0 left-0 right-0 h-[2px] z-[46] ym-shell-frost"
           />
           <WinterSnowOverlay />
         </>

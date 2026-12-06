@@ -213,6 +213,32 @@ export function AudioEngine() {
       const ctx = new AudioContextClass({ latencyHint: 'playback' });
       audioCtxRef.current = ctx;
 
+      // Recover Web Audio automatically from iOS/Android Bluetooth route interruptions ('interrupted' / 'suspended')
+      ctx.addEventListener('statechange', () => {
+        const st = ctx.state as string;
+        if ((st === 'interrupted' || st === 'suspended') && usePlayerStore.getState().isPlaying) {
+          ctx.resume().catch(() => {});
+          window.setTimeout(() => {
+            const cur = audioCtxRef.current;
+            if (cur && ((cur.state as string) === 'interrupted' || cur.state === 'suspended') && usePlayerStore.getState().isPlaying) {
+              cur.resume().catch(() => {});
+            }
+          }, 420);
+        } else if (st === 'running' && usePlayerStore.getState().isPlaying) {
+          const ps = usePlayerStore.getState();
+          if (fadeGainRef.current) {
+            try {
+              fadeGainRef.current.gain.setTargetAtTime(1.0, ctx.currentTime, 0.04);
+            } catch {}
+          }
+          if (masterGainRef.current) {
+            try {
+              masterGainRef.current.gain.setTargetAtTime(ps.isMuted ? 0 : ps.volume, ctx.currentTime, 0.02);
+            } catch {}
+          }
+        }
+      });
+
       const src0 = ctx.createMediaElementSource(audio0);
       const src1 = ctx.createMediaElementSource(audio1);
 
@@ -318,7 +344,16 @@ export function AudioEngine() {
   const playPromiseRef = useRef<Promise<void> | null>(null);
   const isSwitchingTrackRef = useRef(false);
   const switchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const routeRecoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const emitStateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const resumeAudioContextIfNeeded = useCallback((ctx: AudioContext | null) => {
+    if (!ctx) return;
+    const st = ctx.state as string;
+    if (st === 'suspended' || st === 'interrupted') {
+      ctx.resume().catch(() => {});
+    }
+  }, []);
 
   // 1. Initialize dual audio decks, AudioBridge and lazy Web Audio listeners
   useEffect(() => {
@@ -362,9 +397,7 @@ export function AudioEngine() {
           if (el.src !== resolved) {
             el.src = url;
           }
-          if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-            audioCtxRef.current.resume().catch(() => {});
-          }
+          resumeAudioContextIfNeeded(audioCtxRef.current);
           const p = el.play();
           playPromiseRef.current = p;
           p.catch(() => {});
@@ -390,9 +423,7 @@ export function AudioEngine() {
 
     const handleUserInteraction = () => {
       initAudioGraph();
-      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume().catch(() => {});
-      }
+      resumeAudioContextIfNeeded(audioCtxRef.current);
       window.removeEventListener('click', handleUserInteraction);
       window.removeEventListener('keydown', handleUserInteraction);
       window.removeEventListener('touchstart', handleUserInteraction);
@@ -404,10 +435,82 @@ export function AudioEngine() {
     window.addEventListener('touchstart', handleUserInteraction, { passive: true });
     window.addEventListener('touchend', handleUserInteraction, { passive: true });
 
+    // Recover audio output silently after Bluetooth headphones connect/disconnect on iOS Safari & Android PWA
+    const recoverAudioRoute = () => {
+      const st = usePlayerStore.getState();
+      if ('audioSession' in navigator) {
+        try {
+          (navigator as any).audioSession.type = 'playback';
+        } catch {}
+      }
+
+      const ctx = audioCtxRef.current;
+      if (ctx) {
+        resumeAudioContextIfNeeded(ctx);
+        if (st.isPlaying) {
+          if (fadeGainRef.current) {
+            try {
+              fadeGainRef.current.gain.setTargetAtTime(1.0, ctx.currentTime, 0.04);
+            } catch {}
+          }
+          if (masterGainRef.current) {
+            try {
+              masterGainRef.current.gain.setTargetAtTime(st.isMuted ? 0 : st.volume, ctx.currentTime, 0.02);
+            } catch {}
+          }
+        }
+      }
+
+      const el = getActiveAudio();
+      if (!el || !el.src || !st.isPlaying) return;
+
+      el.muted = false;
+      el.volume = isGraphInitialized.current ? 1.0 : (st.isMuted ? 0 : st.volume);
+
+      // On iOS/mobile PWA, force CoreAudio/MediaPlayer to rebind to the new Bluetooth A2DP sink
+      if (isMobileOrIOS() && !isSwitchingTrackRef.current) {
+        isSwitchingTrackRef.current = true;
+        const resumeAt = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+        try {
+          el.pause();
+          if (resumeAt > 0.2) {
+            try {
+              el.currentTime = resumeAt;
+            } catch {}
+          }
+          const p = el.play();
+          playPromiseRef.current = p;
+          p.catch(() => {}).finally(() => {
+            if (playPromiseRef.current === p) playPromiseRef.current = null;
+          });
+        } catch {}
+        window.setTimeout(() => {
+          isSwitchingTrackRef.current = false;
+        }, 260);
+      }
+    };
+
+    const scheduleRouteRecovery = () => {
+      if (routeRecoveryTimerRef.current) clearTimeout(routeRecoveryTimerRef.current);
+      // Wait ~420ms for Bluetooth HFP -> A2DP audio profile negotiation to finish
+      routeRecoveryTimerRef.current = setTimeout(() => {
+        routeRecoveryTimerRef.current = null;
+        recoverAudioRoute();
+      }, 420);
+    };
+
+    const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    try {
+      mediaDevices?.addEventListener?.('devicechange', scheduleRouteRecovery);
+    } catch {}
+    // Apple WebKit dedicated AirPlay / Bluetooth wireless target change event
+    audio0.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', scheduleRouteRecovery);
+    audio1.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', scheduleRouteRecovery);
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended' && usePlayerStore.getState().isPlaying) {
-          audioCtxRef.current.resume().catch(() => {});
+        if (usePlayerStore.getState().isPlaying) {
+          resumeAudioContextIfNeeded(audioCtxRef.current);
         }
       }
     };
@@ -424,8 +527,14 @@ export function AudioEngine() {
       window.removeEventListener('keydown', handleUserInteraction);
       window.removeEventListener('touchstart', handleUserInteraction);
       window.removeEventListener('touchend', handleUserInteraction);
+      try {
+        mediaDevices?.removeEventListener?.('devicechange', scheduleRouteRecovery);
+      } catch {}
+      audio0.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', scheduleRouteRecovery);
+      audio1.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', scheduleRouteRecovery);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+      if (routeRecoveryTimerRef.current) clearTimeout(routeRecoveryTimerRef.current);
       if (emitStateTimerRef.current) clearTimeout(emitStateTimerRef.current);
       if (crossfadeCleanupTimerRef.current) clearTimeout(crossfadeCleanupTimerRef.current);
       audio0?.pause();
@@ -436,7 +545,7 @@ export function AudioEngine() {
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, [cancelOngoingCrossfade, getActiveAudio, initAudioGraph]);
+  }, [cancelOngoingCrossfade, getActiveAudio, initAudioGraph, resumeAudioContextIfNeeded]);
 
   // 2. Synchronize Equalizer Filter Gains, Pre-Amp, Normalization Compressor & Dynamic Bypass
   useEffect(() => {
@@ -453,7 +562,7 @@ export function AudioEngine() {
     const makeup = makeupGainRef.current;
     if (!ctx || !isGraphInitialized.current || !fadeGainNode || !preAmpNode || !analyser) return;
 
-    if (ctx.state === 'suspended' && usePlayerStore.getState().isPlaying) {
+    if (((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') && usePlayerStore.getState().isPlaying) {
       ctx.resume().catch(() => {});
     }
 
@@ -538,9 +647,7 @@ export function AudioEngine() {
       }
 
       if (usePlayerStore.getState().isPlaying && (!alreadySet || audio.paused)) {
-        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-          audioCtxRef.current.resume().catch(() => {});
-        }
+        resumeAudioContextIfNeeded(audioCtxRef.current);
         const p = audio.play();
         playPromiseRef.current = p;
         p.then(() => {
@@ -578,7 +685,7 @@ export function AudioEngine() {
     if (isPlaying) {
       const startPlayback = async () => {
         try {
-          if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          if (audioCtxRef.current && ((audioCtxRef.current.state as string) === 'suspended' || (audioCtxRef.current.state as string) === 'interrupted')) {
             await audioCtxRef.current.resume();
           }
         } catch (e) {

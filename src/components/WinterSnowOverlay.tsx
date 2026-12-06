@@ -25,44 +25,49 @@ export function WinterSnowOverlay() {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    // Pre-render soft radial snowflake sprite once (16x16px)
+    // Pre-render crisp HiDPI radial snowflake sprite once (24x24px)
     const sprite = document.createElement('canvas');
-    sprite.width = 16;
-    sprite.height = 16;
+    sprite.width = 24;
+    sprite.height = 24;
     const sCtx = sprite.getContext('2d');
     if (sCtx) {
-      const grad = sCtx.createRadialGradient(8, 8, 1.0, 8, 8, 8);
+      const grad = sCtx.createRadialGradient(12, 12, 1.2, 12, 12, 12);
       grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-      grad.addColorStop(0.55, 'rgba(232, 244, 255, 0.80)');
+      grad.addColorStop(0.42, 'rgba(235, 245, 255, 0.72)');
       grad.addColorStop(1, 'rgba(225, 238, 255, 0)');
       sCtx.fillStyle = grad;
-      sCtx.fillRect(0, 0, 16, 16);
+      sCtx.fillRect(0, 0, 24, 24);
     }
 
     let width = window.innerWidth;
     let height = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
     const isMobile = width < 768;
-    const count = isMobile ? 28 : 54;
+    const count = isMobile ? 22 : 38;
 
     const createFlake = (randomY: boolean): Flake => ({
       x: Math.random() * width,
-      y: randomY ? Math.random() * height : -10 - Math.random() * 24,
-      size: 2.4 + Math.random() * 3.8,
-      speed: 16 + Math.random() * 24,
-      driftAmp: 8 + Math.random() * 14,
-      driftFreq: 0.35 + Math.random() * 0.45,
+      y: randomY ? Math.random() * height : -8 - Math.random() * 20,
+      size: 1.8 + Math.random() * 2.4,
+      speed: 12 + Math.random() * 16,
+      driftAmp: 6 + Math.random() * 10,
+      driftFreq: 0.28 + Math.random() * 0.36,
       phase: Math.random() * Math.PI * 2,
-      alpha: 0.36 + Math.random() * 0.46,
+      alpha: 0.24 + Math.random() * 0.44,
     });
 
     const flakes: Flake[] = [];
     const syncSize = () => {
       width = Math.max(1, window.innerWidth);
       height = Math.max(1, window.innerHeight);
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const pw = Math.round(width * dpr);
+      const ph = Math.round(height * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
       }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (flakes.length === 0) {
         for (let i = 0; i < count; i++) {
           flakes.push(createFlake(true));

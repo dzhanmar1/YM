@@ -7,6 +7,140 @@ import { playUrlSync } from '../utils/audioBridge';
 
 let latestPlayRequestId = 0;
 
+// Persistent 72-hour Wave freshness memory so "Моя волна" doesn't repeat yesterday's tracks across sessions
+const WAVE_RECENT_KEY = 'ym_wave_recent_tracks';
+const WAVE_CURSOR_KEY = 'ym_wave_station_cursors';
+const WAVE_RECENT_TTL_MS = 72 * 60 * 60 * 1000;
+const WAVE_RECENT_MAX = 300;
+
+interface RecentWaveEntry {
+  id: string;
+  ts: number;
+}
+
+function readRecentWaveEntries(): RecentWaveEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(WAVE_RECENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - WAVE_RECENT_TTL_MS;
+    return parsed.filter(
+      (e: any): e is RecentWaveEntry =>
+        e && typeof e.id === 'string' && typeof e.ts === 'number' && e.ts >= cutoff
+    );
+  } catch {
+    return [];
+  }
+}
+
+function getRecentWaveIds(): Set<string> {
+  return new Set(readRecentWaveEntries().map((e) => e.id));
+}
+
+function recordWaveTrackHeard(trackId?: string | null): void {
+  if (!trackId || typeof window === 'undefined') return;
+  try {
+    const now = Date.now();
+    const entries = readRecentWaveEntries().filter((e) => e.id !== trackId);
+    entries.unshift({ id: trackId, ts: now });
+    localStorage.setItem(WAVE_RECENT_KEY, JSON.stringify(entries.slice(0, WAVE_RECENT_MAX)));
+  } catch {}
+}
+
+function formatRotorQueueCursor(track?: TrackItem | null): string | undefined {
+  if (!track?.id) return undefined;
+  return track.album_id ? `${track.id}:${track.album_id}` : track.id;
+}
+
+function saveStationCursor(stationId: string, cursor?: string): void {
+  if (!stationId || !cursor || typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(WAVE_CURSOR_KEY);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    map[stationId] = cursor;
+    localStorage.setItem(WAVE_CURSOR_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function loadStationCursor(stationId: string): string | undefined {
+  if (!stationId || typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(WAVE_CURSOR_KEY);
+    if (!raw) return undefined;
+    const map: Record<string, string> = JSON.parse(raw);
+    return typeof map[stationId] === 'string' ? map[stationId] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Filters out recently heard Wave tracks (72h window + current queue) and chains up to 2 extra
+ * Rotor batches via `&queue=trackId:albumId` if Yandex returns mostly stale tracks.
+ */
+async function ensureFreshWaveTracks(
+  initialStation: { station_id: string; batch_id: string; tracks: TrackItem[] },
+  extraExcludeIds?: Set<string>
+): Promise<{ station_id: string; batch_id: string; tracks: TrackItem[] }> {
+  const recentIds = getRecentWaveIds();
+  const excluded = new Set<string>(recentIds);
+  if (extraExcludeIds) {
+    extraExcludeIds.forEach((id) => excluded.add(id));
+  }
+
+  let batchId = initialStation.batch_id;
+  const freshCollected: TrackItem[] = [];
+  const fallbackCollected: TrackItem[] = [];
+  const seenInResult = new Set<string>();
+
+  const absorb = (list: TrackItem[]) => {
+    for (const t of list) {
+      if (!t?.id || seenInResult.has(t.id)) continue;
+      seenInResult.add(t.id);
+      if (excluded.has(t.id)) {
+        fallbackCollected.push(t);
+      } else {
+        freshCollected.push(t);
+      }
+    }
+  };
+
+  absorb(initialStation.tracks);
+
+  let cursorTrack = initialStation.tracks[initialStation.tracks.length - 1] || null;
+  let attempts = 0;
+
+  while (freshCollected.length < 3 && attempts < 2 && cursorTrack) {
+    attempts++;
+    try {
+      const nextBatch = await api.getStationTracks(
+        initialStation.station_id,
+        formatRotorQueueCursor(cursorTrack)
+      );
+      if (nextBatch.batch_id) batchId = nextBatch.batch_id;
+      if (!nextBatch.tracks || nextBatch.tracks.length === 0) break;
+      absorb(nextBatch.tracks);
+      cursorTrack = nextBatch.tracks[nextBatch.tracks.length - 1] || null;
+    } catch {
+      break;
+    }
+  }
+
+  // Prefer strictly unheard tracks; only append fallback if we have fewer than 2 unheard tracks
+  const tracks =
+    freshCollected.length >= 2
+      ? freshCollected
+      : [...freshCollected, ...fallbackCollected];
+
+  return {
+    station_id: initialStation.station_id,
+    batch_id: batchId,
+    tracks,
+  };
+}
+
 interface PlayerState {
   currentTrack: TrackItem | null;
   streamUrl: string | null;
@@ -243,30 +377,37 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // Pre-resolve next/prev tracks for instant Lock Screen switching
     get().warmNeighborTracks();
 
-    // If in Wave mode, report trackStarted to advance Yandex Rotor recommendation state
+    // If in Wave mode, report trackStarted and persist recent freshness memory + station cursor
     const { waveMode: isWave, waveStationId: wStationId, waveBatchId: wBatchId } = get();
-    if (isWave && wStationId && wBatchId) {
-      api.sendRotorFeedback(wStationId, wBatchId, track.id, track.album_id, 'trackStarted').catch(() => {});
+    if (isWave && wStationId) {
+      recordWaveTrackHeard(track.id);
+      saveStationCursor(wStationId, formatRotorQueueCursor(track));
+      if (wBatchId) {
+        api.sendRotorFeedback(wStationId, wBatchId, track.id, track.album_id, 'trackStarted').catch(() => {});
+      }
     }
 
     // Proactive background queue top-up for Wave mode:
-    // When 3 or fewer tracks remain ahead, pre-fetch next batch while music is actively playing.
+    // When 3 or fewer tracks remain ahead, pre-fetch next batch chained from the LAST queued track.
     const effectiveWave = isWave || isWavePlay;
     const activeQueue = newQueue || get().queue;
     const activeIdx = index !== undefined ? index : get().queueIndex;
     if (effectiveWave && activeQueue.length - activeIdx <= 3 && wStationId) {
+      const tailTrack = activeQueue[activeQueue.length - 1] || track;
+      const existingIds = new Set(activeQueue.map((t) => t.id));
       api
-        .getStationTracks(wStationId, track.id)
-        .then((nextStation) => {
-          if (nextStation.tracks && nextStation.tracks.length > 0) {
+        .getStationTracks(wStationId, formatRotorQueueCursor(tailTrack))
+        .then((nextStation) => ensureFreshWaveTracks(nextStation, existingIds))
+        .then((freshStation) => {
+          if (freshStation.tracks.length > 0) {
             const currentQueue = get().queue;
-            const existingIds = new Set(currentQueue.map((t) => t.id));
-            const fresh = nextStation.tracks.filter((t) => !existingIds.has(t.id));
+            const curIds = new Set(currentQueue.map((t) => t.id));
+            const fresh = freshStation.tracks.filter((t) => !curIds.has(t.id));
             if (fresh.length > 0) {
               const updatedQueue = [...currentQueue, ...fresh];
               set({
                 queue: updatedQueue,
-                waveBatchId: nextStation.batch_id,
+                waveBatchId: freshStation.batch_id || get().waveBatchId,
               });
               savePlayerState({
                 queue: updatedQueue,
@@ -285,12 +426,35 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const reqId = ++latestPlayRequestId;
     const currentHistory = get().history;
     const updatedHistory = [track, ...currentHistory.filter((t) => t.id !== track.id)].slice(0, 100);
-    const { waveMode, waveStationId, waveBatchId, playbackSource } = get();
+    const {
+      waveMode,
+      waveStationId,
+      waveBatchId,
+      playbackSource,
+      currentTrack: prevTrack,
+      currentTime: prevPlayedSec,
+    } = get();
 
-    if (waveMode && waveStationId && waveBatchId) {
-      api
-        .sendRotorFeedback(waveStationId, waveBatchId, track.id, track.album_id, 'trackStarted')
-        .catch(() => {});
+    if (waveMode && waveStationId) {
+      if (prevTrack && waveBatchId) {
+        api
+          .sendRotorFeedback(
+            waveStationId,
+            waveBatchId,
+            prevTrack.id,
+            prevTrack.album_id,
+            'trackFinished',
+            prevPlayedSec || (prevTrack.duration_ms ? prevTrack.duration_ms / 1000 : 30)
+          )
+          .catch(() => {});
+      }
+      recordWaveTrackHeard(track.id);
+      saveStationCursor(waveStationId, formatRotorQueueCursor(track));
+      if (waveBatchId) {
+        api
+          .sendRotorFeedback(waveStationId, waveBatchId, track.id, track.album_id, 'trackStarted')
+          .catch(() => {});
+      }
     }
 
     set({
@@ -426,13 +590,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     // In Wave mode, report trackFinished or skip feedback
     if (waveMode && currentTrack) {
+      recordWaveTrackHeard(currentTrack.id);
+      const durSec = currentTrack.duration_ms ? currentTrack.duration_ms / 1000 : 180;
+      const isFinished = currentTime > 25 && currentTime >= durSec * 0.7;
       api.sendRotorFeedback(
         waveStationId,
         waveBatchId,
         currentTrack.id,
         currentTrack.album_id,
-        currentTime > 25 ? 'trackFinished' : 'skip',
-        currentTime
+        isFinished ? 'trackFinished' : 'skip',
+        Math.max(1, currentTime)
       ).catch(() => {});
     }
 
@@ -443,23 +610,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         // isWavePlay=true preserves waveMode state
         await get().playTrack(queue[nextIdx], undefined, undefined, true);
       } else {
-        // Fetch next batch of tracks from Wave station
+        // Fetch next batch of tracks from Wave station chained via composite trackId:albumId
         set({ isLoading: true });
         try {
-          const nextStation = await api.getStationTracks(
+          const tailTrack = queue[queue.length - 1] || currentTrack;
+          const existingIds = new Set(queue.map((t) => t.id));
+          const rawNext = await api.getStationTracks(
             waveStationId,
-            currentTrack?.id
+            formatRotorQueueCursor(tailTrack)
           );
+          const nextStation = await ensureFreshWaveTracks(rawNext, existingIds);
           if (nextStation.tracks.length > 0) {
-            // Deduplicate against tracks already in the session queue
-            const existingIds = new Set(queue.map((t) => t.id));
             const freshTracks = nextStation.tracks.filter((t) => !existingIds.has(t.id));
             const tracksToAdd = freshTracks.length > 0 ? freshTracks : nextStation.tracks;
             const combinedQueue = [...queue, ...tracksToAdd];
             set({
               queue: combinedQueue,
               queueIndex: nextIdx,
-              waveBatchId: nextStation.batch_id,
+              waveBatchId: nextStation.batch_id || waveBatchId,
             });
             // isWavePlay=true preserves waveMode state
             await get().playTrack(combinedQueue[nextIdx], undefined, undefined, true);
@@ -589,7 +757,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   startWave: async () => {
     set({ waveMode: true, isLoading: true });
     try {
-      const station = await api.startMyWave();
+      const savedCursor = loadStationCursor('user:onyourwave');
+      const rawStation = savedCursor
+        ? await api.getStationTracks('user:onyourwave', savedCursor)
+        : await api.startMyWave();
+      const station = await ensureFreshWaveTracks(rawStation);
       if (station.tracks.length > 0) {
         set({
           waveMode: true,
@@ -600,16 +772,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           queue: station.tracks,
           queueIndex: 0,
         });
-        // Pass isWavePlay=true so waveMode is NOT reset
-        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
-        // Send radioStarted feedback
+        // Send radioStarted FIRST (before trackStarted) so Yandex Rotor properly opens the session
         api.sendRotorFeedback(
           station.station_id,
           station.batch_id,
-          station.tracks[0].id,
-          station.tracks[0].album_id,
+          '',
+          undefined,
           'radioStarted'
         ).catch(() => {});
+        // Pass isWavePlay=true so waveMode is NOT reset
+        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
+      } else {
+        set({ isLoading: false });
       }
     } catch (e) {
       console.error('Failed to start wave:', e);
@@ -630,7 +804,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     
     set({ waveMode: true, waveModeId: waveId, waveSettings: options, isLoading: true });
     try {
-      const station = await api.startCustomWave(options);
+      const rawStation = await api.startCustomWave(options);
+      const station = await ensureFreshWaveTracks(rawStation);
       if (station.tracks.length > 0) {
         set({
           waveMode: true,
@@ -641,15 +816,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           queue: station.tracks,
           queueIndex: 0,
         });
-        // Pass isWavePlay=true so waveMode is NOT reset
-        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
         api.sendRotorFeedback(
           station.station_id,
           station.batch_id,
-          station.tracks[0].id,
-          station.tracks[0].album_id,
+          '',
+          undefined,
           'radioStarted'
         ).catch(() => {});
+        // Pass isWavePlay=true so waveMode is NOT reset
+        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
+      } else {
+        set({ isLoading: false });
       }
     } catch (e) {
       console.error('Failed to start custom wave:', e);
@@ -661,7 +838,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const stationId = `${entityType}:${entityId}`;
     set({ waveMode: true, waveModeId: stationId, waveSettings: null, isLoading: true });
     try {
-      const station = await api.startEntityWave(entityType, entityId);
+      const rawStation = await api.startEntityWave(entityType, entityId);
+      const station = await ensureFreshWaveTracks(rawStation);
       if (station.tracks.length > 0) {
         set({
           waveMode: true,
@@ -672,14 +850,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           queue: station.tracks,
           queueIndex: 0,
         });
-        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
         api.sendRotorFeedback(
           station.station_id,
           station.batch_id,
-          station.tracks[0].id,
-          station.tracks[0].album_id,
+          '',
+          undefined,
           'radioStarted'
         ).catch(() => {});
+        await get().playTrack(station.tracks[0], station.tracks, 0, true, 'Моя волна');
+      } else {
+        set({ isLoading: false });
       }
     } catch (e) {
       console.error('Failed to start entity wave:', e);

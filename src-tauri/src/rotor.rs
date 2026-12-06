@@ -14,6 +14,7 @@ pub async fn set_station_settings(
     station_id: &str,
     diversity: &str,
     mood_energy: &str,
+    language: &str,
 ) -> Result<()> {
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
     let client = get_http_client();
@@ -22,13 +23,14 @@ pub async fn set_station_settings(
     let payload = json!({
         "moodEnergy": mood_energy,
         "diversity": diversity,
+        "language": language,
         "type": "rotor"
     });
 
     let resp = client
         .post(&url)
         .header("Authorization", format!("OAuth {}", token))
-        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
         .json(&payload)
         .send()
         .await?;
@@ -44,12 +46,19 @@ pub async fn start_custom_wave(
     station_id: &str,
     diversity: Option<String>,
     mood_energy: Option<String>,
+    language: Option<String>,
 ) -> Result<RotorStationDto> {
-    // If mood or diversity is provided, apply settings3 first
-    if diversity.is_some() || mood_energy.is_some() {
+    // Apply settings3 whenever any filter is selected
+    if diversity.is_some() || mood_energy.is_some() || language.is_some() {
         let div = diversity.as_deref().unwrap_or("default");
         let mood = mood_energy.as_deref().unwrap_or("all");
-        let _ = set_station_settings(station_id, div, mood).await;
+        let lang = match language.as_deref() {
+            Some("english") | Some("not-russian") => "not-russian",
+            Some("instrumental") | Some("without-words") => "without-words",
+            Some("russian") => "russian",
+            _ => "any",
+        };
+        let _ = set_station_settings(station_id, div, mood, lang).await;
     }
 
     get_station_tracks(station_id, None, None, None).await
@@ -67,7 +76,8 @@ pub async fn get_station_tracks(
     let mut url = format!("https://api.music.yandex.net/rotor/station/{}/tracks?settings2=true", station_id);
     if let Some(last_id) = last_track_id {
         if !last_id.is_empty() {
-            url.push_str(&format!("&queue={}", last_id));
+            let encoded: String = url::form_urlencoded::byte_serialize(last_id.as_bytes()).collect();
+            url.push_str(&format!("&queue={}", encoded));
         }
     }
 
@@ -82,7 +92,7 @@ pub async fn get_station_tracks(
                 let resp = client
                     .get(&u)
                     .header("Authorization", format!("OAuth {}", t))
-                    .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+                    .header("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
                     .send()
                     .await
                     .map_err(|e| anyhow!("Сетевая ошибка при запросе станции: {}", e))?;
@@ -126,7 +136,7 @@ pub async fn send_rotor_feedback(
     batch_id: &str,
     track_id: &str,
     album_id: Option<&str>,
-    feedback_type: &str, // "trackStarted", "trackFinished", "skip", "like", "dislike"
+    feedback_type: &str, // "radioStarted", "trackStarted", "trackFinished", "skip", "like", "dislike"
     total_played_seconds: Option<f64>,
 ) -> Result<()> {
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
@@ -134,7 +144,8 @@ pub async fn send_rotor_feedback(
 
     let mut url = format!("https://api.music.yandex.net/rotor/station/{}/feedback", station_id);
     if !batch_id.is_empty() {
-        url.push_str(&format!("?batch-id={}", batch_id));
+        let encoded_batch: String = url::form_urlencoded::byte_serialize(batch_id.as_bytes()).collect();
+        url.push_str(&format!("?batch-id={}", encoded_batch));
     }
 
     let mut payload = json!({
@@ -142,23 +153,28 @@ pub async fn send_rotor_feedback(
         "timestamp": Utc::now().to_rfc3339(),
     });
 
-    if !track_id.is_empty() && track_id != "0" {
-        payload["trackId"] = json!(track_id);
+    if feedback_type == "radioStarted" {
+        payload["from"] = json!("mobile-home-rup_main-radio-default");
+    } else if !track_id.is_empty() && track_id != "0" {
+        // Yandex Rotor strictly expects composite "trackId:albumId" inside trackId (not a separate albumId field)
+        let composite_id = match album_id {
+            Some(aid) if !aid.is_empty() && !track_id.contains(':') => format!("{}:{}", track_id, aid),
+            _ => track_id.to_string(),
+        };
+        payload["trackId"] = json!(composite_id);
     }
 
-    if let Some(aid) = album_id {
-        payload["albumId"] = json!(aid);
-    }
     if let Some(played) = total_played_seconds {
-        if played > 0.0 {
-            payload["totalPlayedSeconds"] = json!(played);
+        if played > 0.0 && feedback_type != "radioStarted" {
+            let rounded = (played * 10.0).round() / 10.0;
+            payload["totalPlayedSeconds"] = json!(rounded);
         }
     }
 
     let resp = client
         .post(&url)
         .header("Authorization", format!("OAuth {}", token))
-        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
+        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24023621")
         .json(&payload)
         .send()
         .await?;

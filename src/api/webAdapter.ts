@@ -458,7 +458,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v14') {
+        if (k !== 'ym-pwa-v15') {
           await caches.delete(k);
         }
       }
@@ -601,10 +601,19 @@ export async function sendRotorFeedback(
     type: feedbackType,
     timestamp: new Date().toISOString(),
   };
-  if (trackId && trackId !== '0') body.trackId = trackId;
-  if (albumId) body.albumId = albumId;
-  if (typeof totalPlayedSeconds === 'number' && totalPlayedSeconds > 0) {
-    body.totalPlayedSeconds = totalPlayedSeconds;
+  if (feedbackType === 'radioStarted') {
+    body.from = 'mobile-home-rup_main-radio-default';
+  } else if (trackId && trackId !== '0') {
+    // Yandex Rotor strictly requires composite "trackId:albumId" inside trackId
+    body.trackId =
+      albumId && !trackId.includes(':') ? `${trackId}:${albumId}` : trackId;
+  }
+  if (
+    feedbackType !== 'radioStarted' &&
+    typeof totalPlayedSeconds === 'number' &&
+    totalPlayedSeconds > 0
+  ) {
+    body.totalPlayedSeconds = Math.round(totalPlayedSeconds * 10) / 10;
   }
 
   await ymFetch(url, {

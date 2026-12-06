@@ -236,20 +236,11 @@ pub async fn cmd_start_custom_wave(
     options: CustomWaveOptions,
 ) -> Result<RotorStationDto, String> {
     let mut station_id = "user:onyourwave".to_string();
-    let mut diversity = options.character;
-    let mut mood_energy = options.mood;
-
     if let Some(ref act) = options.activity {
         station_id = format!("activity:{}", act);
-        diversity = None;
-        mood_energy = None;
-    } else if let Some(ref lang) = options.language {
-        station_id = format!("local-language:{}", lang);
-        diversity = None;
-        mood_energy = None;
     }
 
-    rotor::start_custom_wave(&station_id, diversity, mood_energy)
+    rotor::start_custom_wave(&station_id, options.character, options.mood, options.language)
         .await
         .map_err(|e| e.to_string())
 }
