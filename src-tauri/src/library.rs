@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use futures_util::future::join_all;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
@@ -1028,7 +1028,7 @@ pub async fn report_play_audio(params: &PlayAudioParamsDto) -> Result<()> {
     let uid = get_current_uid().await?;
     let client = get_http_client();
 
-    let now_iso = Utc::now().to_rfc3339();
+    let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let timestamp = params
         .timestamp
         .as_deref()
@@ -1040,14 +1040,16 @@ pub async fn report_play_audio(params: &PlayAudioParamsDto) -> Result<()> {
         .filter(|s| !s.is_empty())
         .unwrap_or(&now_iso);
 
-    let default_from = if params
+    let is_radio = params
         .radio_session_id
         .as_deref()
         .is_some_and(|s| !s.is_empty())
-    {
+        || params.context.as_deref() == Some("radio");
+
+    let default_from = if is_radio {
         "mobile-home-rup_main-radio-default"
     } else {
-        "desktop_win-home-playlist_of_the_day-playlist-default"
+        "mobile-home-playlist-default"
     };
     let from_val = params
         .from
@@ -1055,11 +1057,8 @@ pub async fn report_play_audio(params: &PlayAudioParamsDto) -> Result<()> {
         .filter(|s| !s.is_empty())
         .unwrap_or(default_from);
 
-    let from_cache = if params.from_cache.unwrap_or(false) {
-        "true"
-    } else {
-        "false"
-    };
+    let from_cache_bool = params.from_cache.unwrap_or(false);
+    let from_cache = if from_cache_bool { "true" } else { "false" };
 
     let play_id = if params.play_id.trim().is_empty() {
         format!("ym-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0))
@@ -1067,52 +1066,117 @@ pub async fn report_play_audio(params: &PlayAudioParamsDto) -> Result<()> {
         params.play_id.clone()
     };
 
-    let track_len_str = format!("{:.1}", params.track_length_seconds.max(0.0));
-    let total_played_str = format!("{:.1}", params.total_played_seconds.max(0.0));
-    let end_pos_str = format!("{:.1}", params.end_position_seconds.max(0.0));
-    let uid_str = uid.to_string();
+    let track_len_int = params.track_length_seconds.max(0.0).round() as u64;
+    let total_played_rounded = (params.total_played_seconds.max(0.0) * 100.0).round() / 100.0;
+    let end_pos_rounded = (params.end_position_seconds.max(0.0) * 100.0).round() / 100.0;
 
+    // 1. Modern Yandex Music batch plays endpoint (POST /plays?clientNow=...) — feeds /music-history & My Wave
+    let mut play_obj = serde_json::json!({
+        "playId": play_id,
+        "trackId": params.track_id,
+        "from": from_val,
+        "fromCache": from_cache_bool,
+        "timestamp": timestamp,
+        "trackLengthSeconds": track_len_int,
+        "totalPlayedSeconds": total_played_rounded,
+        "endPositionSeconds": end_pos_rounded,
+        "uid": uid,
+    });
+    if let Some(ref album_id) = params.album_id {
+        if !album_id.trim().is_empty() {
+            play_obj["albumId"] = serde_json::json!(album_id.trim());
+        }
+    }
+    if let Some(ref playlist_id) = params.playlist_id {
+        if !playlist_id.trim().is_empty() {
+            play_obj["playlistId"] = serde_json::json!(playlist_id.trim());
+        }
+    }
+    if let Some(ref radio_sid) = params.radio_session_id {
+        if !radio_sid.trim().is_empty() {
+            play_obj["radioSessionId"] = serde_json::json!(radio_sid.trim());
+        }
+    }
+    if let Some(ref ctx) = params.context {
+        if !ctx.trim().is_empty() {
+            play_obj["context"] = serde_json::json!(ctx.trim());
+        }
+    } else {
+        play_obj["context"] = serde_json::json!(if is_radio { "radio" } else { "various" });
+    }
+    if let Some(ref ctx_item) = params.context_item {
+        if !ctx_item.trim().is_empty() {
+            play_obj["contextItem"] = serde_json::json!(ctx_item.trim());
+        }
+    }
+    if let Some(ref reason) = params.send_reason {
+        if !reason.trim().is_empty() {
+            play_obj["sendReason"] = serde_json::json!(reason.trim());
+        }
+    }
+
+    let enc_now: String = url::form_urlencoded::byte_serialize(client_now.as_bytes()).collect();
+    let plays_url = format!("https://api.music.yandex.net/plays?clientNow={}", enc_now);
+    let plays_body = serde_json::json!({ "plays": [play_obj] });
+
+    let plays_fut = client
+        .post(&plays_url)
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+        .json(&plays_body)
+        .send();
+
+    // 2. Classic /play-audio endpoint (strictly integer track-length-seconds, millisecond ISO timestamp, valid fields only)
     let mut form_fields: Vec<(&str, String)> = vec![
         ("track-id", params.track_id.clone()),
         ("from", from_val.to_string()),
         ("from-cache", from_cache.to_string()),
         ("play-id", play_id),
-        ("uid", uid_str),
+        ("uid", uid.to_string()),
         ("timestamp", timestamp.to_string()),
         ("client-now", client_now.to_string()),
-        ("track-length-seconds", track_len_str),
-        ("total-played-seconds", total_played_str),
-        ("end-position-seconds", end_pos_str),
+        ("track-length-seconds", track_len_int.to_string()),
+        ("total-played-seconds", format!("{:.2}", total_played_rounded)),
+        ("end-position-seconds", format!("{:.2}", end_pos_rounded)),
     ];
-
     if let Some(ref album_id) = params.album_id {
         if !album_id.trim().is_empty() {
-            form_fields.push(("album-id", album_id.clone()));
+            form_fields.push(("album-id", album_id.trim().to_string()));
         }
     }
     if let Some(ref playlist_id) = params.playlist_id {
         if !playlist_id.trim().is_empty() {
-            form_fields.push(("playlist-id", playlist_id.clone()));
-        }
-    }
-    if let Some(ref radio_sid) = params.radio_session_id {
-        if !radio_sid.trim().is_empty() {
-            form_fields.push(("radio-session-id", radio_sid.clone()));
+            form_fields.push(("playlist-id", playlist_id.trim().to_string()));
         }
     }
 
-    let resp = client
+    let legacy_fut = client
         .post("https://api.music.yandex.net/play-audio")
         .header("Authorization", format!("OAuth {}", token))
         .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
         .form(&form_fields)
-        .send()
-        .await?;
+        .send();
 
-    if resp.status().is_success() {
+    let (plays_res, legacy_res) = tokio::join!(plays_fut, legacy_fut);
+
+    let plays_ok = matches!(&plays_res, Ok(r) if r.status().is_success());
+    let legacy_ok = matches!(&legacy_res, Ok(r) if r.status().is_success());
+
+    if !plays_ok {
+        if let Ok(r) = plays_res {
+            eprintln!("[report_play_audio] POST /plays status {}", r.status());
+        }
+    }
+    if !legacy_ok {
+        if let Ok(r) = legacy_res {
+            eprintln!("[report_play_audio] POST /play-audio status {}", r.status());
+        }
+    }
+
+    if plays_ok || legacy_ok {
         Ok(())
     } else {
-        Err(anyhow!("Ошибка /play-audio: статус {}", resp.status()))
+        Err(anyhow!("Не удалось отправить прослушивание в Яндекс"))
     }
 }
 

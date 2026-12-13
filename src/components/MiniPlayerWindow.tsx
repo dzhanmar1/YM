@@ -170,11 +170,6 @@ export function MiniPlayerWindow() {
     };
   }, [coverUrl]);
 
-  // Initial dimensions on mount
-  useEffect(() => {
-    resizeWindow(baseModeRef.current, null);
-  }, [resizeWindow]);
-
   // Intercept window close -> restore main instead
   useEffect(() => {
     const win = getCurrentWindow();
@@ -213,7 +208,9 @@ export function MiniPlayerWindow() {
     listen('mini-show', () => {
       setIsMiniVisible(true);
       setActiveDrawer(null);
-      resizeWindow(baseModeRef.current, null);
+      // Do NOT call resizeWindow here — cmd_show_mini_player already sized & positioned the window.
+      // Request fresh player state once shown so UI updates immediately.
+      invoke('cmd_mini_action', { action: 'request_state', payload: null }).catch(() => {});
     }).then((fn) => {
       uShow = fn;
     });

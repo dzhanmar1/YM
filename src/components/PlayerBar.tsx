@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   Play,
   Pause,
@@ -15,6 +16,8 @@ import {
   ListMusic,
   Sliders,
   Maximize2,
+  Download,
+  CheckCircle2,
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useWindowStore } from '../store/windowStore';
@@ -138,6 +141,8 @@ export function PlayerBar() {
   const waveMode = usePlayerStore((s) => s.waveMode);
   const streamMeta = usePlayerStore((s) => s.streamMeta);
   const likedIds = usePlayerStore((s) => s.likedIds);
+  const pinnedTrackIds = usePlayerStore((s) => s.pinnedTrackIds);
+  const downloadingTrackIds = usePlayerStore((s) => s.downloadingTrackIds);
   const currentTrackCensor = usePlayerStore((s) => s.currentTrackCensor);
 
   const togglePlay = usePlayerStore((s) => s.togglePlay);
@@ -147,8 +152,13 @@ export function PlayerBar() {
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
   const toggleRepeat = usePlayerStore((s) => s.toggleRepeat);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
+  const togglePinTrack = usePlayerStore((s) => s.togglePinTrack);
   const dislikeWaveTrack = usePlayerStore((s) => s.dislikeWaveTrack);
   const toggleCurrentTrackCensor = usePlayerStore((s) => s.toggleCurrentTrackCensor);
+
+  const trackPinned = currentTrack ? pinnedTrackIds.has(currentTrack.id) : false;
+  const trackDownloading = currentTrack ? downloadingTrackIds.has(currentTrack.id) : false;
+  const desktopCapable = isTauri();
 
   const censorActive = Boolean(currentTrackCensor?.active);
   const censorHasReplacement = Boolean(currentTrackCensor?.hasReplacement);
@@ -258,6 +268,36 @@ export function PlayerBar() {
                   fill={trackLiked ? 'currentColor' : 'none'}
                 />
               </button>
+
+              {desktopCapable && (
+                <button
+                  type="button"
+                  disabled={trackDownloading}
+                  onClick={() => currentTrack && togglePinTrack(currentTrack)}
+                  className={`p-2 rounded-full spring-press cursor-pointer shrink-0 ${
+                    trackDownloading
+                      ? 'text-accent'
+                      : trackPinned
+                      ? 'text-emerald-400'
+                      : 'text-muted hover:text-white'
+                  }`}
+                  title={
+                    trackDownloading
+                      ? 'Сохранение трека на диск...'
+                      : trackPinned
+                      ? 'Сохранён на диске (нажмите, чтобы удалить)'
+                      : 'Сохранить трек на диск'
+                  }
+                >
+                  {trackDownloading ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : trackPinned ? (
+                    <CheckCircle2 size={16} />
+                  ) : (
+                    <Download size={16} />
+                  )}
+                </button>
+              )}
             </>
           ) : (
             <div className="text-xs text-muted">Включите трек или Мою Волну</div>

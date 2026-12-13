@@ -460,15 +460,32 @@ export async function getCacheStats(): Promise<CacheStats> {
     count: 0,
     total_bytes: 0,
     formatted_size: '0 MB (Web)',
+    pinned_count: 0,
+    pinned_bytes: 0,
+    formatted_pinned_size: '0 байт',
+    cache_mode: 'liked_only',
+    cache_limit_mb: 2048,
   };
 }
+
+export async function setCacheSettings(_mode: string, _limitMb: number): Promise<CacheStats> {
+  return getCacheStats();
+}
+
+export async function getCachedTrackIds(): Promise<{ cached_ids: string[]; pinned_ids: string[] }> {
+  return { cached_ids: [], pinned_ids: [] };
+}
+
+export async function cacheTrackManual(_trackId: string): Promise<void> {}
+
+export async function removeCachedTrack(_trackId: string): Promise<void> {}
 
 export async function clearCache(): Promise<void> {
   if ('caches' in window) {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v16') {
+        if (k !== 'ym-pwa-v17') {
           await caches.delete(k);
         }
       }

@@ -45,8 +45,11 @@ interface ActivePlaySession {
   playId: string;
   track: TrackItem;
   startedAtMs: number;
+  startedIso: string;
   radioSessionId?: string;
   from: string;
+  context: string;
+  milestoneReported: boolean;
   endReported: boolean;
   maxPositionSec: number;
 }
@@ -64,22 +67,12 @@ function generatePlayId(): string {
     .slice(2, 10)}`;
 }
 
-function isMobileClient(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return (
-    /iPad|iPhone|iPod|Android/i.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  );
-}
-
 function buildPlayFrom(isWave: boolean): string {
-  const mobile = isMobileClient();
+  // Always align `from` with X-Yandex-Music-Client: YandexMusicAndroid/24023621 so /plays & /play-audio accept the play
   if (isWave) {
-    return mobile ? 'mobile-home-rup_main-radio-default' : 'desktop_win-home-rup_main-radio-default';
+    return 'mobile-home-rup_main-radio-default';
   }
-  return mobile
-    ? 'mobile-home-playlist_of_the_day-playlist-default'
-    : 'desktop_win-home-playlist_of_the_day-playlist-default';
+  return 'mobile-home-playlist-default';
 }
 
 function readRecentWaveEntries(): RecentWaveEntry[] {
@@ -264,19 +257,23 @@ function buildTrackCensorInfo(track: TrackItem): {
   };
 }
 
-async function resolveExternalAudioWithFallback(audioUrl: string, track: TrackItem): Promise<string> {
+async function resolveExternalAudioWithFallback(
+  audioUrl: string,
+  track: TrackItem,
+  liked = false
+): Promise<string> {
   try {
-    return await api.getExternalProxyUrl(audioUrl);
+    return await api.getExternalProxyUrl(audioUrl, track.id, liked);
   } catch {
     const mirror = getFallbackAudioUrl(audioUrl);
     if (mirror) {
       try {
-        return await api.getExternalProxyUrl(mirror);
+        return await api.getExternalProxyUrl(mirror, track.id, liked);
       } catch {}
     }
     // Last resort: fall back to original Yandex stream if track is available
     if (track.available) {
-      return api.getStreamUrl(track.id);
+      return api.getStreamUrl(track.id, liked);
     }
     throw new Error('External uncensored stream proxy failed');
   }
@@ -398,6 +395,16 @@ interface PlayerState {
   likedIds: Set<string>;
   likedAlbumIds: Set<string>;
 
+  // Offline / disk audio cache state (Desktop)
+  cachedTrackIds: Set<string>;
+  pinnedTrackIds: Set<string>;
+  downloadingTrackIds: Set<string>;
+  loadCachedTracks: () => Promise<void>;
+  togglePinTrack: (track: TrackItem) => Promise<void>;
+  isTrackPinned: (trackId: string) => boolean;
+  isTrackCached: (trackId: string) => boolean;
+  isTrackDownloading: (trackId: string) => boolean;
+
   // Playback history
   history: TrackItem[];
   clearHistory: () => void;
@@ -434,8 +441,9 @@ interface PlayerState {
   // FckCensor action
   toggleCurrentTrackCensor: () => Promise<void>;
 
-  // Official Yandex play-audio session reporter
+  // Official Yandex play-audio / /plays session reporter
   flushCurrentPlayReport: (reason?: 'finish' | 'skip' | 'switch' | 'unload') => void;
+  reportPlayMilestoneIfReady: (currentTimeSec: number, durationSec: number) => void;
 
   // Rotor Actions
   startWave: () => Promise<void>;
@@ -501,14 +509,54 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         trackId: sess.track.id,
         albumId: sess.track.album_id,
         from: sess.from,
-        fromCache: false,
+        fromCache: get().cachedTrackIds.has(sess.track.id),
         playId: sess.playId,
-        trackLengthSeconds: Math.round(Math.max(0, trackLen) * 100) / 100,
+        trackLengthSeconds: Math.round(Math.max(0, trackLen)),
         totalPlayedSeconds: Math.round(Math.max(0.5, totalPlayed) * 100) / 100,
         endPositionSeconds: Math.round(Math.max(0, endPos) * 100) / 100,
-        timestamp: nowIso,
+        timestamp: sess.startedIso,
         clientNow: nowIso,
         radioSessionId: sess.radioSessionId,
+        context: sess.context,
+        sendReason: reason,
+      })
+      .catch(() => {});
+  };
+
+  const reportPlayMilestoneIfReady = (currentTimeSec: number, durationSec: number) => {
+    const sess = activePlaySession;
+    if (!sess || sess.milestoneReported || sess.endReported) return;
+    if (currentTimeSec > sess.maxPositionSec) {
+      sess.maxPositionSec = currentTimeSec;
+    }
+    const trackLen =
+      durationSec > 0
+        ? durationSec
+        : sess.track.duration_ms && sess.track.duration_ms > 0
+        ? sess.track.duration_ms / 1000
+        : 0;
+    const threshold = trackLen > 0 ? Math.min(30, Math.max(12, trackLen * 0.45)) : 30;
+    const wallElapsed = Math.max(0, (Date.now() - sess.startedAtMs) / 1000);
+    const playedSec = Math.max(currentTimeSec, Math.min(wallElapsed, trackLen || wallElapsed));
+    if (playedSec < threshold) return;
+
+    sess.milestoneReported = true;
+    const nowIso = new Date().toISOString();
+    api
+      .reportPlayAudio({
+        trackId: sess.track.id,
+        albumId: sess.track.album_id,
+        from: sess.from,
+        fromCache: get().cachedTrackIds.has(sess.track.id),
+        playId: sess.playId,
+        trackLengthSeconds: Math.round(Math.max(0, trackLen)),
+        totalPlayedSeconds: Math.round(playedSec * 100) / 100,
+        endPositionSeconds: Math.round(Math.max(0, currentTimeSec) * 100) / 100,
+        timestamp: sess.startedIso,
+        clientNow: nowIso,
+        radioSessionId: sess.radioSessionId,
+        context: sess.context,
+        sendReason: 'progress',
       })
       .catch(() => {});
   };
@@ -523,32 +571,38 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const playId = generatePlayId();
     const from = buildPlayFrom(isWave);
     const trackLen =
-      track.duration_ms && track.duration_ms > 0 ? Math.round((track.duration_ms / 1000) * 100) / 100 : 0;
+      track.duration_ms && track.duration_ms > 0 ? Math.round(track.duration_ms / 1000) : 0;
+    const startedIso = new Date().toISOString();
+    const context = isWave ? 'radio' : 'playlist';
 
     activePlaySession = {
       playId,
       track,
       startedAtMs: Date.now(),
+      startedIso,
       radioSessionId: isWave && radioSessionId ? radioSessionId : undefined,
       from,
+      context,
+      milestoneReported: false,
       endReported: false,
       maxPositionSec: 0,
     };
 
-    const nowIso = new Date().toISOString();
     api
       .reportPlayAudio({
         trackId: track.id,
         albumId: track.album_id,
         from,
-        fromCache: false,
+        fromCache: get().cachedTrackIds.has(track.id),
         playId,
         trackLengthSeconds: trackLen,
         totalPlayedSeconds: 0,
         endPositionSeconds: 0,
-        timestamp: nowIso,
-        clientNow: nowIso,
+        timestamp: startedIso,
+        clientNow: startedIso,
         radioSessionId: activePlaySession.radioSessionId,
+        context,
+        sendReason: 'start',
       })
       .catch(() => {});
   };
@@ -724,6 +778,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     preResolvedUrls: {},
     likedIds: new Set(),
     likedAlbumIds: new Set(),
+    cachedTrackIds: new Set(),
+    pinnedTrackIds: new Set(),
+    downloadingTrackIds: new Set(),
     history: initialSession?.history ?? [],
 
     clearHistory: () => {
@@ -732,6 +789,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     flushCurrentPlayReport,
+    reportPlayMilestoneIfReady,
 
     setWaveStation: (stationId: string, batchId: string, modeId?: string, sessionId?: string) => {
       const nextSessionId = sessionId || '';
@@ -759,6 +817,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       for (const track of candidates) {
         if (!track?.id || preResolvedUrls[track.id]) continue;
+        const isTrackLiked = get().likedIds.has(track.id);
 
         const { activeAudioUrl } = buildTrackCensorInfo(track);
         if (activeAudioUrl) {
@@ -769,7 +828,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
               return { preResolvedUrls: { ...Object.fromEntries(entries), [track.id]: syncExternalUrl } };
             });
           } else {
-            resolveExternalAudioWithFallback(activeAudioUrl, track)
+            resolveExternalAudioWithFallback(activeAudioUrl, track, isTrackLiked)
               .then((resolvedUrl) => {
                 set((s) => {
                   const entries = Object.entries(s.preResolvedUrls).slice(-18);
@@ -793,7 +852,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           api.getStreamInfo(track.id).catch(() => {});
         } else {
           api
-            .getStreamUrl(track.id)
+            .getStreamUrl(track.id, isTrackLiked)
             .then((resolvedUrl) => {
               set((s) => {
                 const entries = Object.entries(s.preResolvedUrls).slice(-18);
@@ -860,13 +919,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
 
       let resolvedStreamUrl: string;
+      const isTrackLiked = get().likedIds.has(track.id);
       try {
         if (preUrl) {
           resolvedStreamUrl = preUrl;
         } else if (activeAudioUrl) {
-          resolvedStreamUrl = await resolveExternalAudioWithFallback(activeAudioUrl, track);
+          resolvedStreamUrl = await resolveExternalAudioWithFallback(activeAudioUrl, track, isTrackLiked);
         } else {
-          resolvedStreamUrl = await api.getStreamUrl(track.id);
+          resolvedStreamUrl = await api.getStreamUrl(track.id, isTrackLiked);
         }
       } catch (err) {
         console.warn('Failed to resolve track stream URL:', track.id, err);
@@ -1072,11 +1132,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       });
 
       let nextUrl: string;
+      const isTrackLiked = get().likedIds.has(currentTrack.id);
       try {
         if (activeAudioUrl) {
-          nextUrl = await resolveExternalAudioWithFallback(activeAudioUrl, currentTrack);
+          nextUrl = await resolveExternalAudioWithFallback(activeAudioUrl, currentTrack, isTrackLiked);
         } else {
-          nextUrl = await api.getStreamUrl(currentTrack.id);
+          nextUrl = await api.getStreamUrl(currentTrack.id, isTrackLiked);
         }
       } catch (err) {
         console.warn('Failed to switch track censor version:', err);
@@ -1591,6 +1652,68 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     isAlbumLiked: (albumId: string) => get().likedAlbumIds.has(albumId),
+
+    loadCachedTracks: async () => {
+      try {
+        const res = await api.getCachedTrackIds();
+        set({
+          cachedTrackIds: new Set(res.cached_ids || []),
+          pinnedTrackIds: new Set(res.pinned_ids || []),
+        });
+      } catch {}
+    },
+
+    togglePinTrack: async (track: TrackItem) => {
+      if (!track?.id) return;
+      const { pinnedTrackIds, downloadingTrackIds } = get();
+      if (downloadingTrackIds.has(track.id)) return;
+
+      const isPinned = pinnedTrackIds.has(track.id);
+      if (isPinned) {
+        // Optimistic unpin & remove from disk
+        const nextPinned = new Set(pinnedTrackIds);
+        nextPinned.delete(track.id);
+        const nextCached = new Set(get().cachedTrackIds);
+        nextCached.delete(track.id);
+        set({ pinnedTrackIds: nextPinned, cachedTrackIds: nextCached });
+        try {
+          await api.removeCachedTrack(track.id);
+        } catch (err) {
+          console.warn('Failed to remove cached track:', err);
+          await get().loadCachedTracks();
+        }
+        return;
+      }
+
+      const nextDownloading = new Set(downloadingTrackIds);
+      nextDownloading.add(track.id);
+      set({ downloadingTrackIds: nextDownloading });
+
+      try {
+        const { activeAudioUrl } = buildTrackCensorInfo(track);
+        await api.cacheTrackManual(track.id, activeAudioUrl || undefined);
+        set((s) => {
+          const p = new Set(s.pinnedTrackIds);
+          p.add(track.id);
+          const c = new Set(s.cachedTrackIds);
+          c.add(track.id);
+          const d = new Set(s.downloadingTrackIds);
+          d.delete(track.id);
+          return { pinnedTrackIds: p, cachedTrackIds: c, downloadingTrackIds: d };
+        });
+      } catch (err) {
+        console.warn('Failed to save track offline:', err);
+        set((s) => {
+          const d = new Set(s.downloadingTrackIds);
+          d.delete(track.id);
+          return { downloadingTrackIds: d };
+        });
+      }
+    },
+
+    isTrackPinned: (trackId: string) => get().pinnedTrackIds.has(trackId),
+    isTrackCached: (trackId: string) => get().cachedTrackIds.has(trackId),
+    isTrackDownloading: (trackId: string) => get().downloadingTrackIds.has(trackId),
   };
 });
 

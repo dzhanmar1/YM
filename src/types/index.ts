@@ -128,6 +128,9 @@ export interface PlayAudioParams {
   clientNow?: string;
   playlistId?: string;
   radioSessionId?: string;
+  context?: string;
+  contextItem?: string;
+  sendReason?: string;
 }
 
 export interface YandexHistoryItem {
@@ -167,10 +170,22 @@ export interface AuthStatus {
   token?: string;
 }
 
+export type CacheMode = 'liked_only' | 'all' | 'manual';
+
 export interface CacheStats {
   count: number;
   total_bytes: number;
   formatted_size: string;
+  pinned_count?: number;
+  pinned_bytes?: number;
+  formatted_pinned_size?: string;
+  cache_mode?: CacheMode | string;
+  cache_limit_mb?: number;
+}
+
+export interface CachedTrackIds {
+  cached_ids: string[];
+  pinned_ids: string[];
 }
 
 export interface CustomWaveOptions {

@@ -121,7 +121,15 @@ export function TitleBar({
 
   const handleShowMini = async () => {
     try {
-      await invoke('cmd_show_mini_player');
+      let width = 408;
+      let height = 164;
+      try {
+        if (localStorage.getItem('ym_mini_mode') === 'pill') {
+          width = 352;
+          height = 58;
+        }
+      } catch {}
+      await invoke('cmd_show_mini_player', { width, height });
     } catch (e) {
       console.warn('cmd_show_mini_player error:', e);
     }

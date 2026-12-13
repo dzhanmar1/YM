@@ -5,7 +5,9 @@ import type {
   Artist,
   ArtistDetails,
   AuthStatus,
+  CacheMode,
   CacheStats,
+  CachedTrackIds,
   CustomWaveOptions,
   ExternalAlbumMeta,
   ExternalArtistMeta,
@@ -55,14 +57,22 @@ export async function extractTokenFromCookies(cookies: string): Promise<string> 
 }
 
 // Audio Stream & Cache
-export async function getStreamUrl(trackId: string): Promise<string> {
+export async function getStreamUrl(trackId: string, liked?: boolean): Promise<string> {
   if (!isTauri()) return web.getStreamUrl(trackId);
-  return invoke('cmd_get_stream_url', { trackId });
+  return invoke('cmd_get_stream_url', { trackId, liked: liked ?? false });
 }
 
-export async function getExternalProxyUrl(url: string): Promise<string> {
+export async function getExternalProxyUrl(
+  url: string,
+  trackId?: string,
+  liked?: boolean
+): Promise<string> {
   if (!isTauri()) return web.getExternalProxyUrl(url);
-  return invoke('cmd_get_external_proxy_url', { url });
+  return invoke('cmd_get_external_proxy_url', {
+    url,
+    trackId: trackId ?? null,
+    liked: liked ?? false,
+  });
 }
 
 export function getPreResolvedWebExternalProxyUrl(url: string): string | null {
@@ -90,9 +100,29 @@ export async function getCacheStats(): Promise<CacheStats> {
   return invoke('cmd_get_cache_stats');
 }
 
-export async function clearCache(): Promise<void> {
+export async function setCacheSettings(mode: CacheMode, limitMb: number): Promise<CacheStats> {
+  if (!isTauri()) return web.setCacheSettings(mode, limitMb);
+  return invoke('cmd_set_cache_settings', { mode, limitMb });
+}
+
+export async function getCachedTrackIds(): Promise<CachedTrackIds> {
+  if (!isTauri()) return web.getCachedTrackIds();
+  return invoke('cmd_get_cached_track_ids');
+}
+
+export async function cacheTrackManual(trackId: string, externalUrl?: string): Promise<void> {
+  if (!isTauri()) return web.cacheTrackManual(trackId);
+  return invoke('cmd_cache_track_manual', { trackId, externalUrl: externalUrl ?? null });
+}
+
+export async function removeCachedTrack(trackId: string): Promise<void> {
+  if (!isTauri()) return web.removeCachedTrack(trackId);
+  return invoke('cmd_remove_cached_track', { trackId });
+}
+
+export async function clearCache(keepPinned = false): Promise<void> {
   if (!isTauri()) return web.clearCache();
-  return invoke('cmd_clear_cache');
+  return invoke('cmd_clear_cache', { keepPinned });
 }
 
 // Lyrics

@@ -145,6 +145,12 @@ pub struct PlayAudioParamsDto {
     pub client_now: Option<String>,
     pub playlist_id: Option<String>,
     pub radio_session_id: Option<String>,
+    #[serde(default)]
+    pub context: Option<String>,
+    #[serde(default)]
+    pub context_item: Option<String>,
+    #[serde(default)]
+    pub send_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +174,17 @@ pub struct CacheStatsDto {
     pub count: u64,
     pub total_bytes: u64,
     pub formatted_size: String,
+    pub pinned_count: u64,
+    pub pinned_bytes: u64,
+    pub formatted_pinned_size: String,
+    pub cache_mode: String,
+    pub cache_limit_mb: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedTrackIdsDto {
+    pub cached_ids: Vec<String>,
+    pub pinned_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

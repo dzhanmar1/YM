@@ -1,6 +1,6 @@
 [package]
 name = "ym-desktop-core"
-version = "0.6.0"
+version = "0.6.1"
 description = "YM Desktop — Minimalist Yandex Music Desktop Client"
 authors = ["dzhan"]
 edition = "2021"
@@ -47,6 +47,7 @@ parking_lot = "0.12"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
 
 [profile.dev]
 incremental = true

@@ -6,14 +6,29 @@ use crate::library;
 use crate::lyrics::{self, SyncedLyrics};
 use crate::models::{
     AlbumDetailsDto, AppUpdateInfoDto, ArtistDetailsDto, ArtistDto, AuthStatus, CacheStatsDto,
-    LandingDataDto, LikedTrackRefDto, PlayAudioParamsDto, PlaylistDto, RotorStationDto,
-    SearchResultsDto, StreamInfoDto, TrackItemDto, YandexHistoryItemDto,
+    CachedTrackIdsDto, LandingDataDto, LikedTrackRefDto, PlayAudioParamsDto, PlaylistDto,
+    RotorStationDto, SearchResultsDto, StreamInfoDto, TrackItemDto, YandexHistoryItemDto,
 };
 use crate::proxy;
 use crate::rotor;
 use futures_util::StreamExt;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
+
+static MINI_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+fn format_bytes_ru(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} ГБ", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} КБ", bytes / 1024)
+    } else {
+        format!("{} байт", bytes)
+    }
+}
 
 // ==================== AUTH ====================
 
@@ -44,13 +59,17 @@ pub async fn cmd_extract_token_from_cookies(cookies: String) -> Result<String, S
 // ==================== STREAM & CACHE ====================
 
 #[tauri::command]
-pub fn cmd_get_stream_url(track_id: String) -> String {
-    proxy::get_stream_url(&track_id)
+pub fn cmd_get_stream_url(track_id: String, liked: Option<bool>) -> String {
+    proxy::get_stream_url(&track_id, liked.unwrap_or(false))
 }
 
 #[tauri::command]
-pub fn cmd_get_external_proxy_url(url: String) -> String {
-    proxy::get_external_proxy_url(&url)
+pub fn cmd_get_external_proxy_url(
+    url: String,
+    track_id: Option<String>,
+    liked: Option<bool>,
+) -> String {
+    proxy::get_external_proxy_url(&url, track_id.as_deref(), liked.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -66,28 +85,56 @@ pub fn cmd_get_audio_output_device() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn cmd_get_cache_stats() -> Result<CacheStatsDto, String> {
-    let (count, total_bytes) = db::get_cache_stats().map_err(|e| e.to_string())?;
-    let formatted_size = if total_bytes > 1024 * 1024 * 1024 {
-        format!("{:.2} ГБ", total_bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    } else if total_bytes > 1024 * 1024 {
-        format!("{:.1} МБ", total_bytes as f64 / (1024.0 * 1024.0))
-    } else if total_bytes > 1024 {
-        format!("{} КБ", total_bytes / 1024)
-    } else {
-        format!("{} байт", total_bytes)
-    };
+pub async fn cmd_get_cache_stats() -> Result<CacheStatsDto, String> {
+    let (count, total_bytes, pinned_count, pinned_bytes) =
+        db::get_cache_stats().map_err(|e| e.to_string())?;
+    let (cache_mode, cache_limit_mb) = db::get_cache_settings();
 
     Ok(CacheStatsDto {
         count,
         total_bytes,
-        formatted_size,
+        formatted_size: format_bytes_ru(total_bytes),
+        pinned_count,
+        pinned_bytes,
+        formatted_pinned_size: format_bytes_ru(pinned_bytes),
+        cache_mode,
+        cache_limit_mb,
     })
 }
 
 #[tauri::command]
-pub fn cmd_clear_cache() -> Result<(), String> {
-    db::clear_track_cache().map_err(|e| e.to_string())
+pub async fn cmd_set_cache_settings(mode: String, limit_mb: u64) -> Result<CacheStatsDto, String> {
+    db::set_cache_settings(&mode, limit_mb).map_err(|e| e.to_string())?;
+    cmd_get_cache_stats().await
+}
+
+#[tauri::command]
+pub async fn cmd_get_cached_track_ids() -> Result<CachedTrackIdsDto, String> {
+    let (cached_ids, pinned_ids) = db::get_cached_track_ids().map_err(|e| e.to_string())?;
+    Ok(CachedTrackIdsDto {
+        cached_ids,
+        pinned_ids,
+    })
+}
+
+#[tauri::command]
+pub async fn cmd_cache_track_manual(
+    track_id: String,
+    external_url: Option<String>,
+) -> Result<(), String> {
+    proxy::cache_track_manual(&track_id, external_url.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_remove_cached_track(track_id: String) -> Result<(), String> {
+    db::remove_cached_track(&track_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_clear_cache(keep_pinned: Option<bool>) -> Result<(), String> {
+    db::clear_track_cache(keep_pinned.unwrap_or(false)).map_err(|e| e.to_string())
 }
 
 // ==================== LYRICS ====================
@@ -646,120 +693,108 @@ pub async fn cmd_download_release_asset(
 
 // ==================== WINDOW MANAGEMENT ====================
 
-#[tauri::command]
-pub fn cmd_show_mini_player(app: AppHandle) -> Result<(), String> {
+pub fn show_mini_window_nonblocking(app: &AppHandle, width: Option<f64>, height: Option<f64>) {
     #[cfg(desktop)]
     {
-        if let Some(mini_win) = app.get_webview_window("mini") {
-            let width = 420.0;
-            let height = 168.0;
-            let _ = mini_win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
-            let _ = mini_win.set_always_on_top(true);
+        let app_handle = app.clone();
+        let w = width.unwrap_or(408.0).clamp(300.0, 520.0);
+        let h = height.unwrap_or(164.0).clamp(48.0, 560.0);
+        MINI_VISIBLE.store(true, Ordering::SeqCst);
 
-            if let Ok(Some(monitor)) = mini_win.current_monitor() {
-                let scale = monitor.scale_factor();
-                let mon_size = monitor.size();
-                let mon_pos = monitor.position();
-                let mon_w = mon_size.width as f64 / scale;
-                let mon_h = mon_size.height as f64 / scale;
-                let mon_x = mon_pos.x as f64 / scale;
-                let mon_y = mon_pos.y as f64 / scale;
+        let _ = app.run_on_main_thread(move || {
+            if let Some(mini_win) = app_handle.get_webview_window("mini") {
+                let _ = mini_win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                    width: w,
+                    height: h,
+                }));
 
-                let init_x = mon_x + mon_w - width - 20.0;
-                let init_y = mon_y + mon_h - height - 64.0;
+                // Place cleanly near bottom-right of primary/current monitor
+                let mon_opt = mini_win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| mini_win.primary_monitor().ok().flatten());
+                if let Some(monitor) = mon_opt {
+                    let scale = monitor.scale_factor();
+                    let mon_size = monitor.size();
+                    let mon_pos = monitor.position();
+                    let mon_w = mon_size.width as f64 / scale;
+                    let mon_h = mon_size.height as f64 / scale;
+                    let mon_x = mon_pos.x as f64 / scale;
+                    let mon_y = mon_pos.y as f64 / scale;
 
-                #[cfg(target_os = "windows")]
-                let mut applied = false;
-                #[cfg(target_os = "windows")]
-                {
-                    if let Ok(hwnd) = mini_win.hwnd() {
-                        let phys_x = (init_x * scale).round() as i32;
-                        let phys_y = (init_y * scale).round() as i32;
-                        let phys_w = (width * scale).round() as i32;
-                        let phys_h = (height * scale).round() as i32;
-
-                        extern "system" {
-                            fn SetWindowPos(
-                                hwnd: *mut std::ffi::c_void,
-                                hwnd_insert_after: *mut std::ffi::c_void,
-                                x: i32,
-                                y: i32,
-                                cx: i32,
-                                cy: i32,
-                                u_flags: u32,
-                            ) -> i32;
-                        }
-
-                        unsafe {
-                            SetWindowPos(
-                                hwnd.0 as *mut std::ffi::c_void,
-                                std::ptr::null_mut(),
-                                phys_x,
-                                phys_y,
-                                phys_w,
-                                phys_h,
-                                0x0004 | 0x0010,
-                            );
-                        }
-                        applied = true;
-                    }
+                    let init_x = (mon_x + mon_w - w - 20.0).max(mon_x + 8.0);
+                    let init_y = (mon_y + mon_h - h - 64.0).max(mon_y + 8.0);
+                    let _ = mini_win.set_position(tauri::Position::Logical(
+                        tauri::LogicalPosition { x: init_x, y: init_y },
+                    ));
                 }
 
-                #[cfg(target_os = "windows")]
-                if !applied {
-                    let _ = mini_win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x: init_x, y: init_y }));
-                    let _ = mini_win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
-                }
-
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = mini_win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x: init_x, y: init_y }));
-                    let _ = mini_win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
-                }
+                let _ = mini_win.set_always_on_top(true);
+                let _ = mini_win.unminimize();
+                let _ = mini_win.show();
+                let _ = mini_win.set_focus();
+                let _ = mini_win.emit("mini-show", ());
             }
-
-            let _ = mini_win.set_always_on_top(true);
-            mini_win.show().map_err(|e| e.to_string())?;
-            mini_win.set_focus().map_err(|e| e.to_string())?;
-            let _ = mini_win.unminimize();
-            let _ = mini_win.emit("mini-show", ());
-        }
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.emit("mini-visibility", true);
-            main_win.hide().map_err(|e| e.to_string())?;
-        }
+            if let Some(main_win) = app_handle.get_webview_window("main") {
+                let _ = main_win.emit("mini-visibility", true);
+                let _ = main_win.hide();
+            }
+        });
     }
     #[cfg(not(desktop))]
     {
-        let _ = app;
+        let _ = (app, width, height);
     }
-    Ok(())
 }
 
-#[tauri::command]
-pub fn cmd_hide_mini_player(app: AppHandle) -> Result<(), String> {
+pub fn restore_main_window_nonblocking(app: &AppHandle) {
     #[cfg(desktop)]
     {
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.emit("mini-visibility", false);
-            let _ = main_win.unminimize();
-            main_win.show().map_err(|e| e.to_string())?;
-            main_win.set_focus().map_err(|e| e.to_string())?;
-        }
-        if let Some(mini_win) = app.get_webview_window("mini") {
-            let _ = mini_win.emit("mini-hide", ());
-            let _ = mini_win.hide();
-        }
+        let app_handle = app.clone();
+        MINI_VISIBLE.store(false, Ordering::SeqCst);
+
+        let _ = app.run_on_main_thread(move || {
+            if let Some(mini_win) = app_handle.get_webview_window("mini") {
+                let _ = mini_win.emit("mini-hide", ());
+                let _ = mini_win.hide();
+            }
+            if let Some(main_win) = app_handle.get_webview_window("main") {
+                let _ = main_win.emit("mini-visibility", false);
+                let _ = main_win.unminimize();
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+            }
+        });
     }
     #[cfg(not(desktop))]
     {
         let _ = app;
     }
+}
+
+#[tauri::command]
+pub async fn cmd_show_mini_player(
+    app: AppHandle,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    show_mini_window_nonblocking(&app, width, height);
     Ok(())
 }
 
 #[tauri::command]
-pub fn cmd_mini_action(app: AppHandle, action: String, payload: Option<String>) -> Result<(), String> {
+pub async fn cmd_hide_mini_player(app: AppHandle) -> Result<(), String> {
+    restore_main_window_nonblocking(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cmd_mini_action(
+    app: AppHandle,
+    action: String,
+    payload: Option<String>,
+) -> Result<(), String> {
     let event_payload = serde_json::json!({ "action": action, "payload": payload });
     #[cfg(desktop)]
     {
@@ -775,15 +810,16 @@ pub fn cmd_mini_action(app: AppHandle, action: String, payload: Option<String>) 
 }
 
 #[tauri::command]
-pub fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), String> {
+pub async fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), String> {
+    if !MINI_VISIBLE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let val: serde_json::Value = serde_json::from_str(&state_json)
         .map_err(|e| e.to_string())?;
     #[cfg(desktop)]
     {
         if let Some(mini_win) = app.get_webview_window("mini") {
-            if mini_win.is_visible().unwrap_or(false) {
-                let _ = mini_win.emit("player-state", &val);
-            }
+            let _ = mini_win.emit("player-state", &val);
         }
     }
     #[cfg(not(desktop))]
@@ -794,7 +830,14 @@ pub fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn cmd_emit_player_time(app: AppHandle, current_time: f64, active_line_index: i32) -> Result<(), String> {
+pub async fn cmd_emit_player_time(
+    app: AppHandle,
+    current_time: f64,
+    active_line_index: i32,
+) -> Result<(), String> {
+    if !MINI_VISIBLE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let payload = serde_json::json!({
         "currentTime": current_time,
         "activeLineIndex": active_line_index,
@@ -802,9 +845,7 @@ pub fn cmd_emit_player_time(app: AppHandle, current_time: f64, active_line_index
     #[cfg(desktop)]
     {
         if let Some(mini_win) = app.get_webview_window("mini") {
-            if mini_win.is_visible().unwrap_or(false) {
-                let _ = mini_win.emit("player-time", &payload);
-            }
+            let _ = mini_win.emit("player-time", &payload);
         }
     }
     #[cfg(not(desktop))]
@@ -815,125 +856,90 @@ pub fn cmd_emit_player_time(app: AppHandle, current_time: f64, active_line_index
 }
 
 #[tauri::command]
-pub fn cmd_resize_mini(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+pub async fn cmd_resize_mini(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        if let Some(win) = app.get_webview_window("mini") {
-            win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app;
-        let _ = width;
-        let _ = height;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn cmd_resize_mini_anchored(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    #[cfg(desktop)]
-    {
-        if let Some(win) = app.get_webview_window("mini") {
-            let factor = win.scale_factor().unwrap_or(1.0);
-            if let (Ok(curr_pos), Ok(curr_size)) = (win.outer_position(), win.outer_size()) {
-                let curr_logical_w = curr_size.width as f64 / factor;
-                let curr_logical_h = curr_size.height as f64 / factor;
-                let curr_logical_x = curr_pos.x as f64 / factor;
-                let curr_logical_y = curr_pos.y as f64 / factor;
-
-                let new_logical_y = (curr_logical_y + (curr_logical_h - height)).max(8.0);
-                let new_logical_x = (curr_logical_x + (curr_logical_w - width)).max(8.0);
-
-                #[cfg(target_os = "windows")]
-                {
-                    if let Ok(hwnd) = win.hwnd() {
-                        let phys_x = (new_logical_x * factor).round() as i32;
-                        let phys_y = (new_logical_y * factor).round() as i32;
-                        let phys_w = (width * factor).round() as i32;
-                        let phys_h = (height * factor).round() as i32;
-
-                        extern "system" {
-                            fn SetWindowPos(
-                                hwnd: *mut std::ffi::c_void,
-                                hwnd_insert_after: *mut std::ffi::c_void,
-                                x: i32,
-                                y: i32,
-                                cx: i32,
-                                cy: i32,
-                                u_flags: u32,
-                            ) -> i32;
-                        }
-
-                        unsafe {
-                            SetWindowPos(
-                                hwnd.0 as *mut std::ffi::c_void,
-                                std::ptr::null_mut(),
-                                phys_x,
-                                phys_y,
-                                phys_w,
-                                phys_h,
-                                0x0004 | 0x0010 | 0x0200,
-                            );
-                        }
-                        return Ok(());
-                    }
-                }
-
-                let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-                    x: new_logical_x,
-                    y: new_logical_y,
+        let app_handle = app.clone();
+        let w = width.clamp(300.0, 520.0);
+        let h = height.clamp(48.0, 560.0);
+        let _ = app.run_on_main_thread(move || {
+            if let Some(win) = app_handle.get_webview_window("mini") {
+                let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                    width: w,
+                    height: h,
                 }));
-                win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
-                    .map_err(|e| e.to_string())?;
             }
-        }
+        });
     }
     #[cfg(not(desktop))]
     {
-        let _ = app;
-        let _ = width;
-        let _ = height;
+        let _ = (app, width, height);
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn cmd_restore_main(app: AppHandle) -> Result<(), String> {
+pub async fn cmd_resize_mini_anchored(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        if let Some(mini_win) = app.get_webview_window("mini") {
-            let _ = mini_win.emit("mini-hide", ());
-            let _ = mini_win.hide();
-        }
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.emit("mini-visibility", false);
-            let _ = main_win.unminimize();
-            main_win.show().map_err(|e| e.to_string())?;
-            main_win.set_focus().map_err(|e| e.to_string())?;
-        }
+        let app_handle = app.clone();
+        let w = width.clamp(300.0, 520.0);
+        let h = height.clamp(48.0, 560.0);
+        let _ = app.run_on_main_thread(move || {
+            if let Some(win) = app_handle.get_webview_window("mini") {
+                let factor = win.scale_factor().unwrap_or(1.0);
+                if let (Ok(curr_pos), Ok(curr_size)) = (win.outer_position(), win.outer_size()) {
+                    let curr_logical_w = curr_size.width as f64 / factor;
+                    let curr_logical_h = curr_size.height as f64 / factor;
+                    let curr_logical_x = curr_pos.x as f64 / factor;
+                    let curr_logical_y = curr_pos.y as f64 / factor;
+
+                    let new_logical_y = (curr_logical_y + (curr_logical_h - h)).max(8.0);
+                    let new_logical_x = (curr_logical_x + (curr_logical_w - w)).max(8.0);
+
+                    let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition {
+                        x: new_logical_x,
+                        y: new_logical_y,
+                    }));
+                }
+                let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                    width: w,
+                    height: h,
+                }));
+            }
+        });
     }
     #[cfg(not(desktop))]
     {
-        let _ = app;
+        let _ = (app, width, height);
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn cmd_update_tray_tooltip(app: AppHandle, tooltip: String) -> Result<(), String> {
+pub async fn cmd_restore_main(app: AppHandle) -> Result<(), String> {
+    restore_main_window_nonblocking(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cmd_update_tray_tooltip(app: AppHandle, tooltip: String) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        if let Some(tray) = app.tray_by_id("main_tray") {
-            let _ = tray.set_tooltip(Some(tooltip));
-        }
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(tray) = app_handle.tray_by_id("main_tray") {
+                let _ = tray.set_tooltip(Some(tooltip));
+            }
+        });
     }
     #[cfg(not(desktop))]
     {
-        let _ = app;
-        let _ = tooltip;
+        let _ = (app, tooltip);
     }
     Ok(())
 }

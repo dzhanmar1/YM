@@ -20,7 +20,7 @@ const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
 const BUILD_STARTED_AT = new Date().toISOString();
 
-let APP_VERSION = '0.6.0';
+let APP_VERSION = '0.6.1';
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
   if (pkgJson?.version) APP_VERSION = String(pkgJson.version);
@@ -331,6 +331,22 @@ const EXTERNAL_HOST_ALLOWLIST = [
   'gcore.jsdelivr.net',
 ];
 
+const VALIDATED_HOST_CACHE = new Map();
+const VALIDATED_HOST_TTL_MS = 5 * 60 * 1000;
+
+function getFckCensorFallbackUrl(rawUrl) {
+  const s = String(rawUrl || '');
+  const jsdPrefix = 'https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/';
+  if (s.startsWith(jsdPrefix)) {
+    return `https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/${s.slice(jsdPrefix.length)}`;
+  }
+  const rawMatch = s.match(/^https?:\/\/raw\.githubusercontent\.com\/Hazzz895\/FckCensorData\/(?:refs\/heads\/)?main\/(.+)$/i);
+  if (rawMatch && rawMatch[1]) {
+    return `https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/${rawMatch[1]}`;
+  }
+  return null;
+}
+
 function isAllowedExternalHost(host) {
   const h = String(host || '').trim().replace(/\.$/, '').toLowerCase();
   if (!h) return false;
@@ -384,21 +400,26 @@ async function validateExternalUrl(rawUrl) {
     throw Object.assign(new Error('Local hostname blocked'), { status: 403 });
   }
 
-  let addresses;
-  try {
-    addresses = await dns.promises.lookup(hostTrimmed, { all: true });
-  } catch {
-    throw Object.assign(new Error('Failed to resolve host'), { status: 502 });
-  }
-
-  if (!Array.isArray(addresses) || addresses.length === 0) {
-    throw Object.assign(new Error('Host resolved to no addresses'), { status: 502 });
-  }
-
-  for (const addr of addresses) {
-    if (isBlockedIp(addr.address)) {
-      throw Object.assign(new Error('Host resolves to private/local IP'), { status: 403 });
+  const cachedExp = VALIDATED_HOST_CACHE.get(hostTrimmed);
+  if (!cachedExp || Date.now() >= cachedExp) {
+    let addresses;
+    try {
+      addresses = await dns.promises.lookup(hostTrimmed, { all: true });
+    } catch {
+      throw Object.assign(new Error('Failed to resolve host'), { status: 502 });
     }
+
+    if (!Array.isArray(addresses) || addresses.length === 0) {
+      throw Object.assign(new Error('Host resolved to no addresses'), { status: 502 });
+    }
+
+    for (const addr of addresses) {
+      if (isBlockedIp(addr.address)) {
+        throw Object.assign(new Error('Host resolves to private/local IP'), { status: 403 });
+      }
+    }
+    if (VALIDATED_HOST_CACHE.size > 64) VALIDATED_HOST_CACHE.clear();
+    VALIDATED_HOST_CACHE.set(hostTrimmed, Date.now() + VALIDATED_HOST_TTL_MS);
   }
 
   return parsed;
@@ -434,7 +455,7 @@ function inferExternalAudioMimeFromMeta(urlStr, upstreamCt) {
   return null;
 }
 
-async function openExternalStream(rawUrl, method, rangeHeader, maxRedirects = 5) {
+async function openExternalStreamSingle(rawUrl, method, rangeHeader, maxRedirects = 5) {
   let currentUrl = await validateExternalUrl(rawUrl);
   for (let i = 0; i <= maxRedirects; i++) {
     const mod = currentUrl.protocol === 'https:' ? https : http;
@@ -477,6 +498,24 @@ async function openExternalStream(rawUrl, method, rangeHeader, maxRedirects = 5)
   throw Object.assign(new Error('Too many redirects'), { status: 502 });
 }
 
+async function openExternalStream(rawUrl, method, rangeHeader, maxRedirects = 5) {
+  const fallbackUrl = getFckCensorFallbackUrl(rawUrl);
+  try {
+    const primary = await openExternalStreamSingle(rawUrl, method, rangeHeader, maxRedirects);
+    const st = primary.upstreamRes.statusCode || 200;
+    if ((st >= 200 && st < 300) || !fallbackUrl) {
+      return primary;
+    }
+    primary.upstreamRes.resume();
+    return await openExternalStreamSingle(fallbackUrl, method, rangeHeader, maxRedirects);
+  } catch (err) {
+    if (fallbackUrl) {
+      return await openExternalStreamSingle(fallbackUrl, method, rangeHeader, maxRedirects);
+    }
+    throw err;
+  }
+}
+
 // ==================== PLAY-AUDIO & YANDEX HISTORY HELPERS ====================
 
 function readRequestBody(req, maxBytes = 256 * 1024) {
@@ -494,6 +533,46 @@ function readRequestBody(req, maxBytes = 256 * 1024) {
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
+  });
+}
+
+function postJsonIPv4(url, jsonBody, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const bodyBuf = Buffer.from(JSON.stringify(jsonBody), 'utf8');
+    const req = https.request(
+      parsed,
+      {
+        method: 'POST',
+        family: 4,
+        headers: {
+          'User-Agent': CLIENT_VERSION,
+          'X-Yandex-Music-Client': CLIENT_VERSION,
+          'Content-Type': 'application/json',
+          'Content-Length': bodyBuf.length,
+          Accept: 'application/json',
+          ...extraHeaders,
+        },
+        timeout: 15000,
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => (raw += c));
+        res.on('end', () => {
+          let data = null;
+          try {
+            data = JSON.parse(raw);
+          } catch {}
+          resolve({ status: res.statusCode || 200, data, raw });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error('POST JSON timeout to ' + url));
+    });
+    req.write(bodyBuf);
+    req.end();
   });
 }
 
@@ -1221,44 +1300,79 @@ const server = http.createServer(async (req, res) => {
 
       const nowIso = new Date().toISOString();
       const radioSessionId = String(payload.radioSessionId ?? payload['radio-session-id'] ?? '').trim();
+      const contextVal = String(payload.context || (radioSessionId ? 'radio' : 'various')).trim();
+      const contextItem = String(payload.contextItem || '').trim();
+      const sendReason = String(payload.sendReason || '').trim();
       const defaultFrom = radioSessionId
         ? 'mobile-home-rup_main-radio-default'
-        : 'desktop_win-home-playlist_of_the_day-playlist-default';
+        : 'mobile-home-playlist-default';
+      const fromVal = String(payload.from || defaultFrom);
+      const fromCacheBool = payload.fromCache === true || payload['from-cache'] === 'true';
+      const playId = String(payload.playId ?? payload['play-id'] ?? crypto.randomUUID());
+      const timestampVal = String(payload.timestamp || nowIso);
+      const clientNowVal = String(payload.clientNow ?? payload['client-now'] ?? nowIso);
+      const trackLenInt = Math.max(0, Math.round(Number(payload.trackLengthSeconds ?? payload['track-length-seconds'] ?? 0) || 0));
+      const totalPlayedNum = Math.round(Math.max(0, Number(payload.totalPlayedSeconds ?? payload['total-played-seconds'] ?? 0) || 0) * 100) / 100;
+      const endPosNum = Math.round(Math.max(0, Number(payload.endPositionSeconds ?? payload['end-position-seconds'] ?? 0) || 0) * 100) / 100;
+      const albumId = String(payload.albumId ?? payload['album-id'] ?? '').trim();
+      const playlistId = String(payload.playlistId ?? payload['playlist-id'] ?? '').trim();
 
+      // 1. Modern batch /plays endpoint (feeds /music-history & My Wave)
+      const playObj = {
+        playId,
+        trackId,
+        from: fromVal,
+        fromCache: fromCacheBool,
+        timestamp: timestampVal,
+        trackLengthSeconds: trackLenInt,
+        totalPlayedSeconds: totalPlayedNum,
+        endPositionSeconds: endPosNum,
+        uid: Number(uid) || uid,
+        context: contextVal,
+      };
+      if (albumId) playObj.albumId = albumId;
+      if (playlistId) playObj.playlistId = playlistId;
+      if (radioSessionId) playObj.radioSessionId = radioSessionId;
+      if (contextItem) playObj.contextItem = contextItem;
+      if (sendReason) playObj.sendReason = sendReason;
+
+      // 2. Classic /play-audio endpoint (strictly integer track-length-seconds & valid form fields)
       const formFields = {
         'track-id': trackId,
-        from: String(payload.from || defaultFrom),
-        'from-cache': payload.fromCache === true || payload['from-cache'] === 'true' ? 'true' : 'false',
-        'play-id': String(payload.playId ?? payload['play-id'] ?? crypto.randomUUID()),
+        from: fromVal,
+        'from-cache': fromCacheBool ? 'true' : 'false',
+        'play-id': playId,
         uid,
-        timestamp: String(payload.timestamp || nowIso),
-        'client-now': String(payload.clientNow ?? payload['client-now'] ?? nowIso),
-        'track-length-seconds': String(
-          Number(payload.trackLengthSeconds ?? payload['track-length-seconds'] ?? 0).toFixed(1)
-        ),
-        'total-played-seconds': String(
-          Number(payload.totalPlayedSeconds ?? payload['total-played-seconds'] ?? 0).toFixed(1)
-        ),
-        'end-position-seconds': String(
-          Number(payload.endPositionSeconds ?? payload['end-position-seconds'] ?? 0).toFixed(1)
-        ),
+        timestamp: timestampVal,
+        'client-now': clientNowVal,
+        'track-length-seconds': String(trackLenInt),
+        'total-played-seconds': totalPlayedNum.toFixed(2),
+        'end-position-seconds': endPosNum.toFixed(2),
       };
-
-      const albumId = String(payload.albumId ?? payload['album-id'] ?? '').trim();
       if (albumId) formFields['album-id'] = albumId;
-      const playlistId = String(payload.playlistId ?? payload['playlist-id'] ?? '').trim();
       if (playlistId) formFields['playlist-id'] = playlistId;
-      if (radioSessionId) formFields['radio-session-id'] = radioSessionId;
 
-      const ymResp = await postFormIPv4('https://api.music.yandex.net/play-audio', formFields, {
-        Authorization: `OAuth ${token}`,
-      });
+      const playsUrl = `https://api.music.yandex.net/plays?clientNow=${encodeURIComponent(clientNowVal)}`;
+      const [playsResp, legacyResp] = await Promise.allSettled([
+        postJsonIPv4(playsUrl, { plays: [playObj] }, { Authorization: `OAuth ${token}` }),
+        postFormIPv4('https://api.music.yandex.net/play-audio', formFields, { Authorization: `OAuth ${token}` }),
+      ]);
 
-      res.writeHead(ymResp.status >= 200 && ymResp.status < 300 ? 200 : ymResp.status, {
+      const playsOk = playsResp.status === 'fulfilled' && playsResp.value.status >= 200 && playsResp.value.status < 300;
+      const legacyOk = legacyResp.status === 'fulfilled' && legacyResp.value.status >= 200 && legacyResp.value.status < 300;
+      const statusOut = playsOk || legacyOk ? 200 : (playsResp.status === 'fulfilled' ? playsResp.value.status : 502);
+
+      res.writeHead(statusOut, {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
       });
-      res.end(JSON.stringify({ ok: ymResp.status >= 200 && ymResp.status < 300, status: ymResp.status }));
+      res.end(
+        JSON.stringify({
+          ok: playsOk || legacyOk,
+          playsStatus: playsResp.status === 'fulfilled' ? playsResp.value.status : 0,
+          legacyStatus: legacyResp.status === 'fulfilled' ? legacyResp.value.status : 0,
+        })
+      );
     } catch (err) {
       res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));

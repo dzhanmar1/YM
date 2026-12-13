@@ -238,10 +238,13 @@ export function App() {
   useEffect(() => {
     if (!status?.authenticated) return;
     usePlayerStore.getState().loadLikedAlbums().catch(() => {});
+    if (isTauri()) {
+      usePlayerStore.getState().loadCachedTracks().catch(() => {});
+    }
     // Non-blocking background initialization of FckCensor DB (uses 6h localStorage cache)
     useCensorStore.getState().initDb().catch(() => {});
 
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.6.0';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.6.1';
     try {
       const lastSeen = localStorage.getItem('ym_last_seen_version');
       if (lastSeen && lastSeen !== currentVersion) {

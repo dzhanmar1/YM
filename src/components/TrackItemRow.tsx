@@ -1,4 +1,5 @@
 import { useState, memo, useRef, useCallback, useEffect, useMemo } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   Play,
   Heart,
@@ -10,6 +11,9 @@ import {
   User,
   Trash2,
   Sparkles,
+  Download,
+  CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
@@ -56,6 +60,10 @@ export const TrackItemRow = memo(function TrackItemRow({
   const playTrack = usePlayerStore((s) => s.playTrack);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
+  const togglePinTrack = usePlayerStore((s) => s.togglePinTrack);
+  const isPinned = usePlayerStore((s) => s.pinnedTrackIds.has(track.id));
+  const isDownloading = usePlayerStore((s) => s.downloadingTrackIds.has(track.id));
+  const desktopCapable = isTauri();
   const startEntityWave = usePlayerStore((s) => s.startEntityWave);
   const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
 
@@ -362,6 +370,27 @@ export const TrackItemRow = memo(function TrackItemRow({
         <Heart size={15} className={liked ? 'text-accent' : 'text-dark-on-surface-variant'} fill={liked ? 'currentColor' : 'none'} />
         <span>{liked ? 'Убрать лайк' : 'В любимые'}</span>
       </button>
+      {desktopCapable && (
+        <button
+          type="button"
+          disabled={isDownloading}
+          onClick={() => {
+            setMenuOpen(false);
+            togglePinTrack(track);
+            showFlash(isPinned ? 'Удалено с диска' : 'Сохранение...');
+          }}
+          className="w-full px-3 py-2 text-left text-[13px] text-dark-on-surface hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors disabled:opacity-50"
+        >
+          {isDownloading ? (
+            <Loader2 size={15} className="animate-spin text-accent" />
+          ) : isPinned ? (
+            <CheckCircle2 size={15} className="text-emerald-400" />
+          ) : (
+            <Download size={15} className="text-dark-on-surface-variant" />
+          )}
+          <span>{isPinned ? 'Удалить с диска' : 'Сохранить на диск'}</span>
+        </button>
+      )}
       {onRemove && (
         <button
           type="button"
@@ -551,8 +580,8 @@ export const TrackItemRow = memo(function TrackItemRow({
         compact ? 'py-1.5' : 'py-2'
       } ${
         showAlbum
-          ? 'grid-cols-[36px_42px_1.2fr_0.9fr_112px_52px]'
-          : 'grid-cols-[36px_42px_1fr_112px_52px]'
+          ? 'grid-cols-[36px_42px_1.2fr_0.9fr_138px_52px]'
+          : 'grid-cols-[36px_42px_1fr_138px_52px]'
       } ${
         isCurrent
           ? 'bg-dark-surface-container-high border border-accent/30'
@@ -694,6 +723,36 @@ export const TrackItemRow = memo(function TrackItemRow({
         >
           <Radio size={14} />
         </button>
+
+        {desktopCapable && (
+          <button
+            type="button"
+            disabled={isDownloading}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePinTrack(track);
+              showFlash(isPinned ? 'Удалено с диска' : 'Сохранение...');
+            }}
+            title={isPinned ? 'Сохранён на диске (нажмите, чтобы удалить)' : 'Сохранить трек на диск'}
+            className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+              isDownloading
+                ? 'text-accent opacity-100'
+                : isPinned
+                ? 'text-emerald-400 opacity-100 hover:bg-emerald-500/10'
+                : `text-dark-on-surface-variant hover:text-dark-on-surface hover:bg-white/[0.06] ${
+                    isHovered ? 'opacity-100' : 'opacity-0'
+                  }`
+            }`}
+          >
+            {isDownloading ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : isPinned ? (
+              <CheckCircle2 size={14} />
+            ) : (
+              <Download size={14} />
+            )}
+          </button>
+        )}
 
         <button
           type="button"

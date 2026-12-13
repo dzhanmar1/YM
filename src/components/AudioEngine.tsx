@@ -236,9 +236,11 @@ export function AudioEngine() {
     const winState = useWindowStore.getState();
     const needsEq = isEqNonFlat(eqState.enabled, eqState.preAmp, eqState.bands);
     const needsNorm = winState.normalizeVolume;
+    const needsCrossfade = winState.crossfadeSeconds > 0;
 
-    // On mobile/iOS, keep native <audio> playback unless user enables EQ or Normalization.
-    if (isMobileOrIOS() && !needsEq && !needsNorm) {
+    // On mobile/iOS, keep native <audio> playback unless user enables EQ, Normalization, or Crossfade
+    // (HTMLAudioElement.volume is read-only on iOS Safari, so Web Audio GainNodes are required for smooth crossfade).
+    if (isMobileOrIOS() && !needsEq && !needsNorm && !needsCrossfade) {
       return;
     }
 
@@ -924,10 +926,11 @@ export function AudioEngine() {
     trySwapToPrebufferedDeck,
   ]);
 
-  // 2. Synchronize Equalizer Filter Gains, Pre-Amp, Normalization Compressor & Dynamic Bypass
+  // 2. Synchronize Equalizer Filter Gains, Pre-Amp, Normalization Compressor, Crossfade Graph & Dynamic Bypass
   useEffect(() => {
     const needsEq = isEqNonFlat(eqEnabled, preAmp, bands);
-    if ((needsEq || normalizeVolume) && !isGraphInitialized.current) {
+    const needsCrossfade = crossfadeSeconds > 0;
+    if ((needsEq || normalizeVolume || needsCrossfade) && !isGraphInitialized.current) {
       initAudioGraph();
     }
 
@@ -986,7 +989,7 @@ export function AudioEngine() {
       const gain = eqEnabled && bands[idx] !== undefined ? bands[idx] : 0;
       filter.gain.setTargetAtTime(gain, ctx.currentTime, 0.05);
     });
-  }, [eqEnabled, preAmp, bands, normalizeVolume, initAudioGraph]);
+  }, [eqEnabled, preAmp, bands, normalizeVolume, crossfadeSeconds, initAudioGraph]);
 
   // 3. Scene Modes Handling
   useEffect(() => {
@@ -1272,6 +1275,14 @@ export function AudioEngine() {
         } catch {}
       }
 
+      if ((ctx.state as string) === 'suspended' || (ctx.state as string) === 'interrupted') {
+        await ctx.resume().catch(() => {});
+      }
+      if ((ctx.state as string) !== 'running') {
+        crossfadingRef.current = false;
+        return;
+      }
+
       const t0 = ctx.currentTime;
       toGain.gain.cancelScheduledValues(t0);
       toGain.gain.setValueAtTime(0.001, t0);
@@ -1324,6 +1335,8 @@ export function AudioEngine() {
         const dur = audio.duration || 0;
 
         setCurrentTime(cur);
+        // Report 30s milestone to Yandex /plays + /play-audio so listening history updates live
+        usePlayerStore.getState().reportPlayMilestoneIfReady(cur, dur);
         if (audio.buffered.length > 0) {
           const nextBuf = audio.buffered.end(audio.buffered.length - 1);
           if (Math.abs(nextBuf - usePlayerStore.getState().bufferedTime) > 0.5) {
@@ -1379,10 +1392,13 @@ export function AudioEngine() {
         }
 
         // Trigger Dual-Deck Crossfade near end of track
+        // On iOS/Mobile Safari, only trigger dual-deck crossfade when foreground/visible (background iOS blocks dual <audio> play)
+        const mobileVisibleOk =
+          !isMobileOrIOS() || (typeof document !== 'undefined' && document.visibilityState === 'visible');
         if (
           !crossfadingRef.current &&
           crossfadeSeconds > 0 &&
-          !isMobileOrIOS() &&
+          mobileVisibleOk &&
           isGraphInitialized.current &&
           dur > crossfadeSeconds + 6 &&
           dur - cur <= crossfadeSeconds &&
@@ -1466,6 +1482,13 @@ export function AudioEngine() {
         fadeIn(0.25);
         if (currentTrackRef.current) {
           applyMediaSessionMetadata(currentTrackRef.current);
+        }
+        // Re-assert MediaSession Prev/Next handlers right after WebKit attaches MPRemoteCommandCenter on iOS
+        registerMediaSessionHandlersRef.current();
+        if (isMobileOrIOS()) {
+          window.setTimeout(() => {
+            registerMediaSessionHandlersRef.current();
+          }, 180);
         }
       };
       const handlePause = () => {
@@ -1592,33 +1615,54 @@ export function AudioEngine() {
     };
   }, [fadeIn, getActiveAudio]);
 
-  // 9a. Media Session Metadata
-  useEffect(() => {
-    applyMediaSessionMetadata(currentTrack);
-  }, [currentTrack?.id, applyMediaSessionMetadata]);
-
-  // 9b. Media Session Action Handlers
-  useEffect(() => {
+  const registerMediaSessionHandlers = useCallback(() => {
     if (!('mediaSession' in navigator)) return;
-
-    navigator.mediaSession.setActionHandler('play', () => {
-      resumeAudioSync();
-      setPlaying(true);
-    });
-    navigator.mediaSession.setActionHandler('pause', () => setPlaying(false));
-    navigator.mediaSession.setActionHandler('nexttrack', () => playNext());
-    navigator.mediaSession.setActionHandler('previoustrack', () => playPrev());
+    const ms = navigator.mediaSession;
+    // Clear ±10s seek handlers FIRST so iOS Lock Screen / Control Center shows Prev/Next track buttons instead of ±10s
+    try { ms.setActionHandler('seekforward', null); } catch {}
+    try { ms.setActionHandler('seekbackward', null); } catch {}
 
     try {
-      navigator.mediaSession.setActionHandler('seekto', (details) => {
+      ms.setActionHandler('play', () => {
+        resumeAudioSync();
+        setPlaying(true);
+      });
+    } catch {}
+    try {
+      ms.setActionHandler('pause', () => setPlaying(false));
+    } catch {}
+    try {
+      ms.setActionHandler('previoustrack', () => playPrev());
+    } catch {}
+    try {
+      ms.setActionHandler('nexttrack', () => playNext());
+    } catch {}
+    try {
+      ms.setActionHandler('seekto', (details) => {
         if (details.seekTime !== undefined && details.seekTime !== null) {
           seek(details.seekTime);
         }
       });
-      navigator.mediaSession.setActionHandler('seekforward', null);
-      navigator.mediaSession.setActionHandler('seekbackward', null);
     } catch {}
   }, [playNext, playPrev, resumeAudioSync, setPlaying, seek]);
+
+  const registerMediaSessionHandlersRef = useRef(registerMediaSessionHandlers);
+  useEffect(() => {
+    registerMediaSessionHandlersRef.current = registerMediaSessionHandlers;
+  }, [registerMediaSessionHandlers]);
+
+  // 9a. Media Session Metadata
+  useEffect(() => {
+    applyMediaSessionMetadata(currentTrack);
+    if (currentTrack) {
+      registerMediaSessionHandlers();
+    }
+  }, [currentTrack?.id, applyMediaSessionMetadata, registerMediaSessionHandlers]);
+
+  // 9b. Media Session Action Handlers
+  useEffect(() => {
+    registerMediaSessionHandlers();
+  }, [registerMediaSessionHandlers]);
 
   // 9c. MediaSession playbackState
   useEffect(() => {
@@ -1626,7 +1670,7 @@ export function AudioEngine() {
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
   }, [isPlaying]);
 
-  // 9d. MediaSession positionState
+  // 9d. MediaSession positionState (playbackRate MUST stay > 0 per W3C/WebKit spec; pause is signaled via playbackState)
   useEffect(() => {
     if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
     const audio = getActiveAudio();
@@ -1637,7 +1681,7 @@ export function AudioEngine() {
       try {
         navigator.mediaSession.setPositionState({
           duration: dur,
-          playbackRate: isPlaying ? 1.0 : 0.0,
+          playbackRate: 1.0,
           position: cur,
         });
       } catch {}
@@ -1774,8 +1818,9 @@ export function AudioEngine() {
       return;
     }
 
+    let energyInFlight = false;
     const interval = setInterval(() => {
-      if (!miniVisibleRef.current) return;
+      if (!miniVisibleRef.current || energyInFlight) return;
       const energy = audioVisualizer.getEnergy(true);
       const freq = audioVisualizer.getFrequencyData();
       const bars: number[] = [];
@@ -1783,13 +1828,18 @@ export function AudioEngine() {
       for (let i = 0; i < 8; i++) {
         bars.push(Math.round(((freq[i * step] || 0) / 255) * 100) / 100);
       }
+      energyInFlight = true;
       emitTo('mini', 'audio-energy', {
         bass: Math.round(energy.bass * 100) / 100,
         mid: Math.round(energy.mid * 100) / 100,
         peak: Math.round(energy.peak * 100) / 100,
         bars,
-      }).catch(() => {});
-    }, 66);
+      })
+        .catch(() => {})
+        .finally(() => {
+          energyInFlight = false;
+        });
+    }, 125);
 
     return () => clearInterval(interval);
   }, [isPlaying, miniVisible]);

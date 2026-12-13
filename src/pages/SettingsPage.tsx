@@ -34,7 +34,7 @@ import { useUpdaterStore } from '../store/updaterStore';
 import { useCensorStore } from '../store/censorStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { usePwaInstall } from '../hooks/usePwaInstall';
-import type { CacheStats, AudioQuality } from '../types';
+import type { CacheMode, CacheStats, AudioQuality } from '../types';
 
 export function SettingsPage() {
   const isMobile = useIsMobile();
@@ -107,6 +107,8 @@ export function SettingsPage() {
     loadStats();
   }, []);
 
+  const [savingCacheSettings, setSavingCacheSettings] = useState(false);
+
   const loadStats = async () => {
     try {
       const stats = await api.getCacheStats();
@@ -116,11 +118,25 @@ export function SettingsPage() {
     }
   };
 
-  const handleClearCache = async () => {
+  const handleCacheSettingsChange = async (mode: CacheMode, limitMb: number) => {
+    setSavingCacheSettings(true);
+    try {
+      const updated = await api.setCacheSettings(mode, limitMb);
+      setCacheStats(updated);
+      usePlayerStore.getState().loadCachedTracks().catch(() => {});
+    } catch (e) {
+      console.error('Failed to update cache settings:', e);
+    } finally {
+      setSavingCacheSettings(false);
+    }
+  };
+
+  const handleClearCache = async (keepPinned = false) => {
     setClearing(true);
     try {
-      await api.clearCache();
+      await api.clearCache(keepPinned);
       await loadStats();
+      usePlayerStore.getState().loadCachedTracks().catch(() => {});
       setCleared(true);
       setTimeout(() => setCleared(false), 2000);
     } catch (e) {
@@ -398,46 +414,159 @@ export function SettingsPage() {
 
       {/* Disk Cache Section */}
       <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
-        <div className="flex items-center gap-2">
-          <Database size={16} className="text-accent" />
-          <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
-            Локальный аудио-кэш и хранилище
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Database size={16} className="text-accent" />
+            <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+              Локальный аудио-кэш и хранилище
+            </h2>
+          </div>
+          {savingCacheSettings && <Loader2 size={14} className="animate-spin text-accent" />}
         </div>
 
         <p className="font-body text-body-sm text-muted">
-          Каждый прослушанный трек автоматически сохраняется во встроенный кэш приложения. При повторном воспроизведении трек отдается через локальный HTTP стриминг-прокси с диска без расхода интернет-трафика.
+          Управляйте тем, какие треки сохраняются на диск для мгновенного запуска без трафика. Любой трек можно дополнительно закрепить вручную иконкой загрузки — закреплённые треки не удаляются автоочисткой.
         </p>
 
-        <div className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40">
-          <div className="flex flex-col min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40">
+          <div className="flex flex-col min-w-0 gap-0.5">
             <span className="font-title text-title-sm text-dark-on-surface truncate">
               {cacheStats ? `${cacheStats.count} треков сохранено` : 'Загрузка статистики...'}
             </span>
             <span className="font-mono text-label-xs text-muted truncate">
-              Размер на диске: {cacheStats?.formatted_size || '0 байт'} • SQLite DB
+              Размер на диске: {cacheStats?.formatted_size || '0 байт'}
+              {cacheStats && (cacheStats.pinned_count ?? 0) > 0
+                ? ` • Вручную: ${cacheStats.pinned_count} (${cacheStats.formatted_pinned_size || '0 байт'})`
+                : ' • Аудиофайлы на диске'}
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleClearCache}
-            disabled={clearing || cacheStats?.count === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40"
-          >
-            {cleared ? (
-              <>
-                <Check size={14} className="text-accent" />
-                <span className="text-accent">Очищено</span>
-              </>
-            ) : (
-              <>
-                <Trash2 size={14} />
-                <span>{clearing ? 'Очистка...' : 'Очистить кэш'}</span>
-              </>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isTauri() && (cacheStats?.pinned_count ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => handleClearCache(true)}
+                disabled={clearing || (cacheStats?.count ?? 0) <= (cacheStats?.pinned_count ?? 0)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+                title="Удалить только автокэш, оставив вручную сохранённые треки"
+              >
+                <Trash2 size={13} />
+                <span>Автокэш</span>
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={() => handleClearCache(false)}
+              disabled={clearing || cacheStats?.count === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+            >
+              {cleared ? (
+                <>
+                  <Check size={14} className="text-accent" />
+                  <span className="text-accent">Очищено</span>
+                </>
+              ) : (
+                <>
+                  <Trash2 size={14} />
+                  <span>{clearing ? 'Очистка...' : 'Очистить всё'}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        {isTauri() && (
+          <div className="flex flex-col gap-3 pt-1">
+            {/* Auto-cache mode */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg bg-dark-surface-container/40 border border-dark-outline-variant/30">
+              <div className="min-w-0">
+                <span className="font-title text-title-sm text-dark-on-surface">
+                  Режим автокэширования
+                </span>
+                <p className="font-body text-label-xs text-muted mt-0.5">
+                  Какие треки сохранять автоматически при прослушивании
+                </p>
+              </div>
+              <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-dark-surface-container border border-dark-outline-variant/50 gap-1 shrink-0 self-start sm:self-center">
+                {(
+                  [
+                    { id: 'liked_only', label: 'Только любимые' },
+                    { id: 'all', label: 'Все треки' },
+                    { id: 'manual', label: 'Только вручную' },
+                  ] as const
+                ).map((opt) => {
+                  const curMode = (cacheStats?.cache_mode as CacheMode) || 'liked_only';
+                  const curLimit = cacheStats?.cache_limit_mb ?? 2048;
+                  const active = curMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={savingCacheSettings}
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        handleCacheSettingsChange(opt.id, curLimit);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                        active
+                          ? 'bg-accent text-white shadow-sm'
+                          : 'text-muted hover:text-dark-on-surface'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Auto-cache disk limit */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg bg-dark-surface-container/40 border border-dark-outline-variant/30">
+              <div className="min-w-0">
+                <span className="font-title text-title-sm text-dark-on-surface">
+                  Лимит автокэша на диске
+                </span>
+                <p className="font-body text-label-xs text-muted mt-0.5">
+                  При превышении старые треки удаляются автоматически (кроме закреплённых вручную)
+                </p>
+              </div>
+              <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-dark-surface-container border border-dark-outline-variant/50 gap-1 shrink-0 self-start sm:self-center">
+                {(
+                  [
+                    { mb: 512, label: '500 МБ' },
+                    { mb: 1024, label: '1 ГБ' },
+                    { mb: 2048, label: '2 ГБ' },
+                    { mb: 5120, label: '5 ГБ' },
+                    { mb: 0, label: 'Без лимита' },
+                  ] as const
+                ).map((opt) => {
+                  const curMode = (cacheStats?.cache_mode as CacheMode) || 'liked_only';
+                  const curLimit = cacheStats?.cache_limit_mb ?? 2048;
+                  const active = curLimit === opt.mb;
+                  return (
+                    <button
+                      key={opt.mb}
+                      type="button"
+                      disabled={savingCacheSettings}
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        handleCacheSettingsChange(curMode, opt.mb);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold transition-all cursor-pointer ${
+                        active
+                          ? 'bg-accent text-white shadow-sm'
+                          : 'text-muted hover:text-dark-on-surface'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* PWA Installation Card (Web mode) */}
@@ -648,7 +777,7 @@ export function SettingsPage() {
                 Плавный кроссфейд между треками
               </span>
               <p className="font-body text-label-xs text-muted mt-0.5">
-                Плавное перетекание треков в конце воспроизведения (на iOS Safari используется одиночный fade для стабильности экрана блокировки)
+                Плавное перетекание треков в конце воспроизведения. На iOS PWA работает при открытом экране (в заблокированном фоне iOS ограничивает одновременное воспроизведение двух дорожек)
               </p>
             </div>
 

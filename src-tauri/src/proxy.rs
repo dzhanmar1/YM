@@ -28,10 +28,12 @@ use crate::models::StreamInfoDto;
 static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 static CACHE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static RESOLVED_CACHE: RwLock<Option<HashMap<String, CachedStreamEntry>>> = RwLock::new(None);
+static VALIDATED_HOSTS_CACHE: RwLock<Option<HashMap<String, Instant>>> = RwLock::new(None);
 static EXTERNAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 const RESOLVED_CACHE_TTL_SECS: u64 = 40 * 60; // 40 minutes
 const RESOLVED_CACHE_MAX_ENTRIES: usize = 500;
+const VALIDATED_HOST_TTL_SECS: u64 = 5 * 60; // 5 minutes DNS validation cache for fast Range requests
 
 fn get_external_client() -> &'static reqwest::Client {
     EXTERNAL_CLIENT.get_or_init(|| {
@@ -139,15 +141,61 @@ pub fn get_proxy_port() -> u16 {
     PROXY_PORT.load(Ordering::SeqCst)
 }
 
-pub fn get_stream_url(track_id: &str) -> String {
+pub fn get_stream_url(track_id: &str, liked: bool) -> String {
     let port = get_proxy_port();
-    format!("http://127.0.0.1:{}/stream/{}", port, track_id)
+    if liked {
+        format!("http://127.0.0.1:{}/stream/{}?liked=1", port, track_id)
+    } else {
+        format!("http://127.0.0.1:{}/stream/{}", port, track_id)
+    }
 }
 
-pub fn get_external_proxy_url(target_url: &str) -> String {
+pub fn get_external_proxy_url(target_url: &str, track_id: Option<&str>, liked: bool) -> String {
     let port = get_proxy_port();
     let encoded: String = url::form_urlencoded::byte_serialize(target_url.as_bytes()).collect();
-    format!("http://127.0.0.1:{}/external?url={}", port, encoded)
+    let mut out = format!("http://127.0.0.1:{}/external?url={}", port, encoded);
+    if let Some(tid) = track_id {
+        if !tid.trim().is_empty() {
+            let enc_tid: String = url::form_urlencoded::byte_serialize(tid.trim().as_bytes()).collect();
+            out.push_str(&format!("&track_id={}", enc_tid));
+        }
+    }
+    if liked {
+        out.push_str("&liked=1");
+    }
+    out
+}
+
+fn should_auto_cache(liked: bool) -> bool {
+    let (mode, _) = db::get_cache_settings();
+    match mode.as_str() {
+        "all" => true,
+        "liked_only" => liked,
+        _ => false, // "manual"
+    }
+}
+
+fn find_cached_fck_file(cache_dir: &PathBuf, track_id: &str) -> Option<PathBuf> {
+    for ext in ["mp3", "m4a", "flac", "ogg"] {
+        let p = cache_dir.join(format!("fck_{}.{}", track_id, ext));
+        if p.exists() {
+            if let Ok(meta) = std::fs::metadata(&p) {
+                if meta.len() > 10_000 {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(serde::Deserialize, Default)]
+struct StreamQuery {
+    liked: Option<String>,
+}
+
+fn parse_bool_query(v: Option<&str>) -> bool {
+    matches!(v, Some("1") | Some("true") | Some("yes"))
 }
 
 fn current_preferred_quality() -> String {
@@ -247,7 +295,7 @@ pub async fn get_stream_info(track_id: &str) -> Result<StreamInfoDto> {
 
     if let Some((_, codec, bitrate)) = find_cached_file(&cache_dir, track_id, &quality) {
         return Ok(StreamInfoDto {
-            url: get_stream_url(track_id),
+            url: get_stream_url(track_id, false),
             codec: codec.to_string(),
             bitrate,
             quality,
@@ -256,14 +304,19 @@ pub async fn get_stream_info(track_id: &str) -> Result<StreamInfoDto> {
 
     let resolved = resolve_track_stream(track_id, &quality).await?;
     Ok(StreamInfoDto {
-        url: get_stream_url(track_id),
+        url: get_stream_url(track_id, false),
         codec: resolved.codec,
         bitrate: resolved.bitrate,
         quality: resolved.quality,
     })
 }
 
-async fn stream_handler(Path(track_id): Path<String>, req: Request) -> Response {
+async fn stream_handler(
+    Path(track_id): Path<String>,
+    Query(query): Query<StreamQuery>,
+    req: Request,
+) -> Response {
+    let is_liked = parse_bool_query(query.liked.as_deref());
     let cache_dir = {
         let guard = CACHE_DIR.read();
         guard.clone().unwrap_or_else(|| PathBuf::from("./audio_cache"))
@@ -272,6 +325,9 @@ async fn stream_handler(Path(track_id): Path<String>, req: Request) -> Response 
 
     // 1. If file matching selected quality is in disk cache, serve it via ServeFile (handles Range, Seeking, 206)
     if let Some((cached_file, _, _)) = find_cached_file(&cache_dir, &track_id, &preferred_quality) {
+        if let Some(path_str) = cached_file.to_str() {
+            db::touch_cached_track_by_path(path_str);
+        }
         return match ServeFile::new(&cached_file).try_call(req).await {
             Ok(resp) => resp.into_response(),
             Err(e) => {
@@ -343,13 +399,16 @@ async fn stream_handler(Path(track_id): Path<String>, req: Request) -> Response 
         })
         .unwrap_or(true);
 
-    if is_start && (status == StatusCode::OK || status == StatusCode::PARTIAL_CONTENT) {
+    if is_start
+        && (status == StatusCode::OK || status == StatusCode::PARTIAL_CONTENT)
+        && should_auto_cache(is_liked)
+    {
         let ext = extension_for_codec(&resolved.codec, &resolved.direct_url);
         let cache_dest = cache_dir.join(format!("{}_{}.{}", track_id, preferred_quality, ext));
         let bg_url = resolved.direct_url.clone();
         let bg_track_id = format!("{}_{}", track_id, preferred_quality);
         tokio::spawn(async move {
-            let _ = download_and_cache_track(&bg_url, &cache_dest, &bg_track_id).await;
+            let _ = download_and_cache_track(&bg_url, &cache_dest, &bg_track_id, false).await;
         });
     }
 
@@ -377,13 +436,35 @@ async fn stream_handler(Path(track_id): Path<String>, req: Request) -> Response 
     })
 }
 
-async fn download_and_cache_track(url: &str, dest_path: &PathBuf, cache_key: &str) -> Result<()> {
+async fn download_and_cache_track(
+    url: &str,
+    dest_path: &PathBuf,
+    cache_key: &str,
+    pinned: bool,
+) -> Result<()> {
     if dest_path.exists() {
-        return Ok(());
+        if let Ok(meta) = std::fs::metadata(dest_path) {
+            if meta.len() >= 10_000 {
+                let _ = db::record_cached_track(
+                    cache_key,
+                    dest_path.to_str().unwrap_or(""),
+                    meta.len(),
+                    pinned,
+                );
+                return Ok(());
+            }
+        }
     }
     let tmp_path = dest_path.with_extension("tmp");
     let client = http::get_stream_client();
-    let resp = client.get(url).send().await?;
+    let resp = client
+        .get(url)
+        .header(
+            header::USER_AGENT,
+            format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) YMDesktop/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await?;
 
     if !resp.status().is_success() {
         return Err(anyhow!("Failed to download track for cache: status {}", resp.status()));
@@ -398,8 +479,50 @@ async fn download_and_cache_track(url: &str, dest_path: &PathBuf, cache_key: &st
     std::fs::write(&tmp_path, &bytes)?;
     std::fs::rename(&tmp_path, dest_path)?;
 
-    let _ = db::record_cached_track(cache_key, dest_path.to_str().unwrap_or(""), size);
+    let _ = db::record_cached_track(cache_key, dest_path.to_str().unwrap_or(""), size, pinned);
     Ok(())
+}
+
+pub async fn cache_track_manual(track_id: &str, external_url: Option<&str>) -> Result<()> {
+    let cache_dir = {
+        let guard = CACHE_DIR.read();
+        guard.clone().unwrap_or_else(|| PathBuf::from("./audio_cache"))
+    };
+    std::fs::create_dir_all(&cache_dir)?;
+
+    if let Some(ext_url) = external_url.filter(|u| !u.trim().is_empty()) {
+        // Validate external URL before downloading
+        let parsed = validate_external_url(ext_url)
+            .await
+            .map_err(|(_, msg)| anyhow!(msg))?;
+        let cache_dest = cache_dir.join(format!("fck_{}.mp3", track_id));
+        let cache_key = format!("fck_{}", track_id);
+        match download_and_cache_track(parsed.as_str(), &cache_dest, &cache_key, true).await {
+            Ok(()) => return Ok(()),
+            Err(first_err) => {
+                if let Some(fb) = get_fckcensor_fallback_url(parsed.as_str()) {
+                    if let Ok(fb_parsed) = validate_external_url(&fb).await {
+                        return download_and_cache_track(fb_parsed.as_str(), &cache_dest, &cache_key, true).await;
+                    }
+                }
+                return Err(first_err);
+            }
+        }
+    }
+
+    let preferred_quality = current_preferred_quality();
+    if let Some((cached_file, _, _)) = find_cached_file(&cache_dir, track_id, &preferred_quality) {
+        let size = std::fs::metadata(&cached_file).map(|m| m.len()).unwrap_or(0);
+        let cache_key = format!("{}_{}", track_id, preferred_quality);
+        db::record_cached_track(&cache_key, cached_file.to_str().unwrap_or(""), size, true)?;
+        return Ok(());
+    }
+
+    let resolved = resolve_track_stream(track_id, &preferred_quality).await?;
+    let ext = extension_for_codec(&resolved.codec, &resolved.direct_url);
+    let cache_dest = cache_dir.join(format!("{}_{}.{}", track_id, preferred_quality, ext));
+    let cache_key = format!("{}_{}", track_id, preferred_quality);
+    download_and_cache_track(&resolved.direct_url, &cache_dest, &cache_key, true).await
 }
 
 async fn resolve_track_stream(track_id: &str, preferred_quality: &str) -> Result<CachedStreamEntry> {
@@ -608,6 +731,50 @@ fn extract_tag(xml: &str, tag: &str) -> Option<String> {
 #[derive(serde::Deserialize)]
 struct ExternalQuery {
     url: String,
+    track_id: Option<String>,
+    liked: Option<String>,
+}
+
+fn get_fckcensor_fallback_url(url_str: &str) -> Option<String> {
+    if let Some(rest) = url_str.strip_prefix("https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/") {
+        return Some(format!(
+            "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/{}",
+            rest
+        ));
+    }
+    if let Some(rest) = url_str.strip_prefix("https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/") {
+        return Some(format!(
+            "https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/{}",
+            rest
+        ));
+    }
+    if let Some(rest) = url_str.strip_prefix("https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/") {
+        return Some(format!(
+            "https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/{}",
+            rest
+        ));
+    }
+    None
+}
+
+fn is_host_recently_validated(key: &str) -> bool {
+    let guard = VALIDATED_HOSTS_CACHE.read();
+    if let Some(map) = guard.as_ref() {
+        if let Some(exp) = map.get(key) {
+            return Instant::now() < *exp;
+        }
+    }
+    false
+}
+
+fn mark_host_validated(key: String) {
+    let mut guard = VALIDATED_HOSTS_CACHE.write();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map.len() > 64 {
+        let now = Instant::now();
+        map.retain(|_, v| *v > now);
+    }
+    map.insert(key, Instant::now() + Duration::from_secs(VALIDATED_HOST_TTL_SECS));
 }
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
@@ -713,22 +880,26 @@ async fn validate_external_url(raw: &str) -> Result<url::Url, (StatusCode, Strin
             }
 
             let port = parsed.port_or_known_default().unwrap_or(443);
-            let addrs = tokio::net::lookup_host((domain, port))
-                .await
-                .map_err(|_| (StatusCode::BAD_GATEWAY, "Failed to resolve host".to_string()))?;
+            let cache_host_key = format!("{}:{}", d_trimmed, port);
+            if !is_host_recently_validated(&cache_host_key) {
+                let addrs = tokio::net::lookup_host((domain, port))
+                    .await
+                    .map_err(|_| (StatusCode::BAD_GATEWAY, "Failed to resolve host".to_string()))?;
 
-            let mut resolved_any = false;
-            for sock_addr in addrs {
-                resolved_any = true;
-                if is_blocked_ip(sock_addr.ip()) {
-                    return Err((
-                        StatusCode::FORBIDDEN,
-                        "Host resolves to private/local IP".to_string(),
-                    ));
+                let mut resolved_any = false;
+                for sock_addr in addrs {
+                    resolved_any = true;
+                    if is_blocked_ip(sock_addr.ip()) {
+                        return Err((
+                            StatusCode::FORBIDDEN,
+                            "Host resolves to private/local IP".to_string(),
+                        ));
+                    }
                 }
-            }
-            if !resolved_any {
-                return Err((StatusCode::BAD_GATEWAY, "Host resolved to no addresses".to_string()));
+                if !resolved_any {
+                    return Err((StatusCode::BAD_GATEWAY, "Host resolved to no addresses".to_string()));
+                }
+                mark_host_validated(cache_host_key);
             }
         }
     }
@@ -792,8 +963,90 @@ fn infer_external_audio_mime_from_meta(url_str: &str, upstream_ct: Option<&str>)
     }
 }
 
+async fn fetch_external_following_redirects(
+    client: &reqwest::Client,
+    initial_url: url::Url,
+    is_head: bool,
+    range_header: Option<&header::HeaderValue>,
+    ua: &str,
+) -> Result<(url::Url, reqwest::Response), (StatusCode, String)> {
+    let mut current_url = initial_url;
+    let mut redirects = 0u8;
+    loop {
+        let mut req_builder = if is_head {
+            client.head(current_url.as_str())
+        } else {
+            client.get(current_url.as_str())
+        };
+        req_builder = req_builder
+            .header(header::USER_AGENT, ua)
+            .header(header::ACCEPT, "*/*");
+        if let Some(range) = range_header {
+            req_builder = req_builder.header(header::RANGE, range);
+        }
+
+        let resp = req_builder
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("External audio fetch error: {}", e)))?;
+
+        let status = resp.status();
+        if matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            if redirects >= 5 {
+                return Err((StatusCode::BAD_GATEWAY, "Too many redirects".to_string()));
+            }
+            let Some(loc) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                return Ok((current_url, resp));
+            };
+            let next_joined = current_url
+                .join(loc)
+                .map_err(|_| (StatusCode::BAD_GATEWAY, "Invalid redirect URL".to_string()))?;
+            current_url = validate_external_url(next_joined.as_str()).await?;
+            redirects += 1;
+            continue;
+        }
+
+        return Ok((current_url, resp));
+    }
+}
+
 async fn external_stream_handler(Query(query): Query<ExternalQuery>, req: Request) -> Response {
-    let mut current_url = match validate_external_url(&query.url).await {
+    let track_id_opt = query
+        .track_id
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let is_liked = parse_bool_query(query.liked.as_deref());
+
+    let cache_dir = {
+        let guard = CACHE_DIR.read();
+        guard.clone().unwrap_or_else(|| PathBuf::from("./audio_cache"))
+    };
+
+    // 0. If this FckCensor track is already cached on disk, serve instantly via ServeFile (0ms!)
+    if let Some(ref tid) = track_id_opt {
+        if let Some(cached_file) = find_cached_fck_file(&cache_dir, tid) {
+            if let Some(path_str) = cached_file.to_str() {
+                db::touch_cached_track_by_path(path_str);
+            }
+            return match ServeFile::new(&cached_file).try_call(req).await {
+                Ok(resp) => resp.into_response(),
+                Err(e) => {
+                    eprintln!("Error serving cached external file: {}", e);
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read cached file").into_response()
+                }
+            };
+        }
+    }
+
+    let initial_url = match validate_external_url(&query.url).await {
         Ok(u) => u,
         Err((code, msg)) => return (code, msg).into_response(),
     };
@@ -806,62 +1059,75 @@ async fn external_stream_handler(Query(query): Query<ExternalQuery>, req: Reques
         env!("CARGO_PKG_VERSION")
     );
 
-    let mut redirects = 0u8;
-    let upstream_res = loop {
-        let mut req_builder = if is_head {
-            client.head(current_url.as_str())
-        } else {
-            client.get(current_url.as_str())
-        };
-        req_builder = req_builder
-            .header(header::USER_AGENT, &ua)
-            .header(header::ACCEPT, "*/*");
-        if let Some(ref range) = range_header {
-            req_builder = req_builder.header(header::RANGE, range);
-        }
-
-        let resp = match req_builder.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    format!("External audio fetch error: {}", e),
-                )
-                    .into_response();
+    // Fetch primary URL; transparently fallback between jsDelivr <-> raw.githubusercontent.com on error/403/404/5xx
+    let (current_url, upstream_res) = match fetch_external_following_redirects(
+        client,
+        initial_url.clone(),
+        is_head,
+        range_header.as_ref(),
+        &ua,
+    )
+    .await
+    {
+        Ok((u, r)) if r.status().is_success() || r.status() == StatusCode::PARTIAL_CONTENT => (u, r),
+        primary_res => {
+            if let Some(fb_str) = get_fckcensor_fallback_url(initial_url.as_str()) {
+                if let Ok(fb_url) = validate_external_url(&fb_str).await {
+                    if let Ok((u2, r2)) = fetch_external_following_redirects(
+                        client,
+                        fb_url,
+                        is_head,
+                        range_header.as_ref(),
+                        &ua,
+                    )
+                    .await
+                    {
+                        (u2, r2)
+                    } else {
+                        match primary_res {
+                            Ok(pair) => pair,
+                            Err((code, msg)) => return (code, msg).into_response(),
+                        }
+                    }
+                } else {
+                    match primary_res {
+                        Ok(pair) => pair,
+                        Err((code, msg)) => return (code, msg).into_response(),
+                    }
+                }
+            } else {
+                match primary_res {
+                    Ok(pair) => pair,
+                    Err((code, msg)) => return (code, msg).into_response(),
+                }
             }
-        };
-
-        let status = resp.status();
-        if matches!(
-            status,
-            StatusCode::MOVED_PERMANENTLY
-                | StatusCode::FOUND
-                | StatusCode::SEE_OTHER
-                | StatusCode::TEMPORARY_REDIRECT
-                | StatusCode::PERMANENT_REDIRECT
-        ) {
-            if redirects >= 5 {
-                return (StatusCode::BAD_GATEWAY, "Too many redirects").into_response();
-            }
-            let Some(loc) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
-                break resp;
-            };
-            let next_joined = match current_url.join(loc) {
-                Ok(u) => u,
-                Err(_) => return (StatusCode::BAD_GATEWAY, "Invalid redirect URL").into_response(),
-            };
-            current_url = match validate_external_url(next_joined.as_str()).await {
-                Ok(u) => u,
-                Err((code, msg)) => return (code, msg).into_response(),
-            };
-            redirects += 1;
-            continue;
         }
-
-        break resp;
     };
 
     let status = upstream_res.status();
+    let is_start = range_header
+        .as_ref()
+        .map(|h| {
+            let s = h.to_str().unwrap_or("");
+            s.is_empty() || s.starts_with("bytes=0-")
+        })
+        .unwrap_or(true);
+
+    // Optionally cache FckCensor audio locally according to user's cache_mode & limit
+    if !is_head
+        && is_start
+        && (status == StatusCode::OK || status == StatusCode::PARTIAL_CONTENT)
+        && should_auto_cache(is_liked)
+    {
+        if let Some(tid) = track_id_opt {
+            let cache_dest = cache_dir.join(format!("fck_{}.mp3", tid));
+            let bg_url = current_url.to_string();
+            let bg_key = format!("fck_{}", tid);
+            tokio::spawn(async move {
+                let _ = download_and_cache_track(&bg_url, &cache_dest, &bg_key, false).await;
+            });
+        }
+    }
     let upstream_headers = upstream_res.headers().clone();
     let upstream_ct = upstream_headers
         .get(header::CONTENT_TYPE)

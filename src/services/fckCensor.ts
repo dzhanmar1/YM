@@ -57,13 +57,13 @@ interface RemoteSourceEndpoint {
 
 const REMOTE_ENDPOINTS: RemoteSourceEndpoint[] = [
   {
-    name: 'github-raw-v2',
-    url: 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json',
+    name: 'jsdelivr-v2',
+    url: 'https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/list_v2.json',
     format: 'v2',
   },
   {
-    name: 'jsdelivr-v2',
-    url: 'https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/list_v2.json',
+    name: 'github-raw-v2',
+    url: 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json',
     format: 'v2',
   },
   {
@@ -166,33 +166,54 @@ function httpsify(url: string): string {
   return `https://${trimmed.replace(/^\/+/, '')}`;
 }
 
+/**
+ * Prefer fast global edge CDN (jsDelivr) over raw.githubusercontent.com for FckCensorData tracks.
+ * Both Desktop Rust proxy and Node server automatically fall back to raw.githubusercontent.com
+ * if jsDelivr returns an error (e.g. files >20 MB).
+ */
+function preferFastCdnUrl(url: string): string {
+  const match = url.match(
+    /^https?:\/\/raw\.githubusercontent\.com\/Hazzz895\/FckCensorData\/(?:refs\/heads\/)?main\/(.+)$/i
+  );
+  if (match && match[1]) {
+    return `https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/${match[1]}`;
+  }
+  return url;
+}
+
 function resolveTemplateUrl(
   rawUrl: string | number,
   urlTemplate?: string
 ): string | undefined {
   if (typeof rawUrl === 'number') {
-    return urlTemplate ? httpsify(urlTemplate.replace('%%', String(rawUrl))) : undefined;
+    return urlTemplate ? preferFastCdnUrl(httpsify(urlTemplate.replace('%%', String(rawUrl)))) : undefined;
   }
   const str = String(rawUrl).trim();
   if (!str) return undefined;
   if (str.includes('://')) {
-    return httpsify(str);
+    return preferFastCdnUrl(httpsify(str));
   }
   if (urlTemplate) {
-    return httpsify(urlTemplate.replace('%%', str));
+    return preferFastCdnUrl(httpsify(urlTemplate.replace('%%', str)));
   }
-  return httpsify(str);
+  return preferFastCdnUrl(httpsify(str));
 }
 
 /**
- * Optional CDN mirror fallback for a raw.githubusercontent.com FckCensorData track URL.
+ * Mirror fallback between jsDelivr <-> raw.githubusercontent.com for FckCensorData track URLs.
  */
 export function getFallbackAudioUrl(audioUrl: string): string | null {
-  const match = audioUrl.match(
-    /^https?:\/\/raw\.githubusercontent\.com\/Hazzz895\/FckCensorData\/(?:refs\/heads\/)?main\/tracks\/(.+)$/i
+  const jsdMatch = audioUrl.match(
+    /^https?:\/\/cdn\.jsdelivr\.net\/gh\/Hazzz895\/FckCensorData@main\/(.+)$/i
   );
-  if (match && match[1]) {
-    return `https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/tracks/${match[1]}`;
+  if (jsdMatch && jsdMatch[1]) {
+    return `https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/${jsdMatch[1]}`;
+  }
+  const rawMatch = audioUrl.match(
+    /^https?:\/\/raw\.githubusercontent\.com\/Hazzz895\/FckCensorData\/(?:refs\/heads\/)?main\/(.+)$/i
+  );
+  if (rawMatch && rawMatch[1]) {
+    return `https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/${rawMatch[1]}`;
   }
   return null;
 }
@@ -404,7 +425,7 @@ function parseListV1(payload: RawListV1): {
       if (!trackId || typeof rawUrl !== 'string' || !rawUrl.trim()) continue;
       tracks.set(trackId, {
         trackId,
-        audioUrl: httpsify(rawUrl),
+        audioUrl: preferFastCdnUrl(httpsify(rawUrl)),
         reason: 'uncensored',
       });
     }

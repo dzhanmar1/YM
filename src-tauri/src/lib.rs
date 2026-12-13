@@ -19,13 +19,18 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init());
+    let builder = tauri::Builder::default();
 
     #[cfg(desktop)]
     let builder = builder
+        // Must be registered FIRST so launching a second instance focuses the existing window/tray copy
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            restore_main_window_nonblocking(app);
+        }))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
+
+    let builder = builder.plugin(tauri_plugin_opener::init());
 
     builder
         .setup(|app| {
@@ -75,19 +80,28 @@ pub fn run() {
                         .tooltip("YM Desktop")
                         .on_menu_event(|app, event| match event.id.as_ref() {
                             "play_pause" => {
-                                let _ = cmd_mini_action(app.clone(), "toggle_play".to_string(), None);
+                                let app_c = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = cmd_mini_action(app_c, "toggle_play".to_string(), None).await;
+                                });
                             }
                             "next_track" => {
-                                let _ = cmd_mini_action(app.clone(), "next".to_string(), None);
+                                let app_c = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = cmd_mini_action(app_c, "next".to_string(), None).await;
+                                });
                             }
                             "prev_track" => {
-                                let _ = cmd_mini_action(app.clone(), "prev".to_string(), None);
+                                let app_c = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = cmd_mini_action(app_c, "prev".to_string(), None).await;
+                                });
                             }
                             "open_main" => {
-                                let _ = cmd_restore_main(app.clone());
+                                restore_main_window_nonblocking(app);
                             }
                             "toggle_mini" => {
-                                let _ = cmd_show_mini_player(app.clone());
+                                show_mini_window_nonblocking(app, None, None);
                             }
                             "quit" => {
                                 app.exit(0);
@@ -102,7 +116,7 @@ pub fn run() {
                             } = event
                             {
                                 let app = tray.app_handle();
-                                let _ = cmd_restore_main(app.clone());
+                                restore_main_window_nonblocking(app);
                             }
                         })
                         .build(app)?;
@@ -113,7 +127,7 @@ pub fn run() {
                     mini.on_window_event(move |event| {
                         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                             api.prevent_close();
-                            let _ = cmd_restore_main(app_handle.clone());
+                            restore_main_window_nonblocking(&app_handle);
                         }
                     });
                 }
@@ -133,6 +147,10 @@ pub fn run() {
             cmd_get_stream_info,
             cmd_get_audio_output_device,
             cmd_get_cache_stats,
+            cmd_set_cache_settings,
+            cmd_get_cached_track_ids,
+            cmd_cache_track_manual,
+            cmd_remove_cached_track,
             cmd_clear_cache,
             // Lyrics
             cmd_get_lyrics,
