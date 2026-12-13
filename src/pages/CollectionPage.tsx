@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Heart,
@@ -19,7 +19,10 @@ import { useWindowStore } from '../store/windowStore';
 import { useNavigationStore } from '../store/navigationStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { TrackItemRow } from '../components/TrackItemRow';
-import type { Artist, Playlist, TrackItem } from '../types';
+import { MonthlyTopArtists } from '../components/MonthlyTopArtists';
+import { CardsGridSkeleton, TrackListSkeleton } from '../components/Skeletons';
+import { cachedFetch, getCached, invalidateCache, setCached } from '../utils/pageCache';
+import type { Artist, LikedTrackRef, Playlist, TrackItem } from '../types';
 import { formatCoverUrl } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -29,101 +32,175 @@ interface CollectionPageProps {
 }
 
 const LIKED_BATCH_SIZE = 100;
+const COLLECTION_LIKED_REFS_KEY = 'collection:liked-refs';
+const COLLECTION_LIKED_TRACKS_KEY = 'collection:liked-first-batch';
+const COLLECTION_PLAYLISTS_KEY = 'collection:playlists';
+const COLLECTION_ARTISTS_KEY = 'collection:artists';
 
-export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: CollectionPageProps) {
+export function CollectionPage({ onSelectTab: _onSelectTab, isActive = true }: CollectionPageProps) {
   const isMobile = useIsMobile();
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
   const openArtist = useNavigationStore((s) => s.openArtist);
   const openHistory = useNavigationStore((s) => s.openHistory);
+  const activeRootTab = useNavigationStore((s) => s.activeRootTab);
+  const scrollToTopNonce = useNavigationStore((s) => s.scrollToTopNonce);
   const [subTab, setSubTab] = useState<'liked' | 'playlists' | 'artists'>('liked');
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
 
+  const initialLikedRefs = useMemo(() => getCached<LikedTrackRef[]>(COLLECTION_LIKED_REFS_KEY), []);
+  const initialLikedTracks = useMemo(() => getCached<TrackItem[]>(COLLECTION_LIKED_TRACKS_KEY), []);
+  const initialPlaylists = useMemo(() => getCached<Playlist[]>(COLLECTION_PLAYLISTS_KEY), []);
+  const initialArtists = useMemo(() => getCached<Artist[]>(COLLECTION_ARTISTS_KEY), []);
+
   // Liked tracks state with unlimited pagination
-  const [allLikedIds, setAllLikedIds] = useState<string[]>([]);
-  const [loadedOffset, setLoadedOffset] = useState(0);
-  const [likedTracks, setLikedTracks] = useState<TrackItem[]>([]);
-  const [loadingLiked, setLoadingLiked] = useState(true);
+  const [allLikedIds, setAllLikedIds] = useState<string[]>(() =>
+    initialLikedRefs ? initialLikedRefs.map((r) => r.id).filter(Boolean) : []
+  );
+  const [loadedOffset, setLoadedOffset] = useState(() => initialLikedTracks?.length || 0);
+  const [likedTracks, setLikedTracks] = useState<TrackItem[]>(() => initialLikedTracks || []);
+  const [loadingLiked, setLoadingLiked] = useState(!initialLikedTracks);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMoreLiked, setLoadingMoreLiked] = useState(false);
   const [likedError, setLikedError] = useState<string | null>(null);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevScrollNonceRef = useRef<number | null>(null);
   const mobileSentinelRef = useRef<HTMLDivElement | null>(null);
   const desktopSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Playlists & Artists state
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [loadingPlaylists, setLoadingPlaylists] = useState(true);
-  const [likedArtists, setLikedArtists] = useState<Artist[]>([]);
-  const [loadingArtists, setLoadingArtists] = useState(true);
+  const [playlists, setPlaylists] = useState<Playlist[]>(() => initialPlaylists || []);
+  const [loadingPlaylists, setLoadingPlaylists] = useState(!initialPlaylists);
+  const [likedArtists, setLikedArtists] = useState<Artist[]>(() => initialArtists || []);
+  const [loadingArtists, setLoadingArtists] = useState(!initialArtists);
 
   const setQueue = usePlayerStore((s) => s.setQueue);
   const setLikedIds = usePlayerStore((s) => s.setLikedIds);
   const likedIds = usePlayerStore((s) => s.likedIds);
   const historyCount = usePlayerStore((s) => s.history.length);
 
-  const loadAll = useCallback(async () => {
-    setLoadingLiked(true);
-    setLoadingPlaylists(true);
-    setLoadingArtists(true);
-    setLikedError(null);
-    try {
-      const [refsResult, playlistsResult, artistsResult] = await Promise.allSettled([
-        api.getLikedTrackIds(),
-        api.getUserPlaylists(),
-        api.getLikedArtists(),
-      ]);
+  const applyLikedRefs = useCallback(
+    async (refs: LikedTrackRef[], force = false) => {
+      const ids = refs.map((r) => r.id).filter(Boolean);
+      setAllLikedIds(ids);
 
-      if (refsResult.status === 'fulfilled') {
-        const refs = refsResult.value;
-        const ids = refs.map((r) => r.id).filter(Boolean);
-        setAllLikedIds(ids);
-
-        if (ids.length > 0) {
-          setLikedIds(ids);
-          const firstBatchIds = ids.slice(0, LIKED_BATCH_SIZE);
-          try {
-            const firstTracks = await api.getTracksByIds(firstBatchIds);
-            setLikedTracks(firstTracks);
-            setLoadedOffset(firstBatchIds.length);
-          } catch (batchErr) {
-            const fallbackTracks = await api.getLikedTracks();
-            setLikedTracks(fallbackTracks);
-            setLoadedOffset(fallbackTracks.length);
-            if (fallbackTracks.length === 0) throw batchErr;
-          }
-        } else {
+      if (ids.length > 0) {
+        setLikedIds(ids);
+        const firstBatchIds = ids.slice(0, LIKED_BATCH_SIZE);
+        try {
+          const firstTracks = await cachedFetch<TrackItem[]>(
+            COLLECTION_LIKED_TRACKS_KEY,
+            () => api.getTracksByIds(firstBatchIds),
+            {
+              ttlMs: 5 * 60 * 1000,
+              staleMs: 30 * 60 * 1000,
+              force,
+              onRevalidate: (fresh) => {
+                setLikedTracks((prev) => {
+                  if (prev.length <= LIKED_BATCH_SIZE) return fresh;
+                  const seen = new Set(fresh.map((t) => t.id));
+                  return [...fresh, ...prev.filter((t) => !seen.has(t.id))];
+                });
+              },
+            }
+          );
+          setLikedTracks(firstTracks);
+          setLoadedOffset(firstBatchIds.length);
+        } catch (batchErr) {
           const fallbackTracks = await api.getLikedTracks();
+          setCached(COLLECTION_LIKED_TRACKS_KEY, fallbackTracks);
           setLikedTracks(fallbackTracks);
           setLoadedOffset(fallbackTracks.length);
-          if (fallbackTracks.length > 0 || usePlayerStore.getState().likedIds.size === 0) {
-            setLikedIds(fallbackTracks.map((t) => t.id));
-          }
+          if (fallbackTracks.length === 0) throw batchErr;
         }
       } else {
-        console.error('Failed to load liked tracks:', refsResult.reason);
-        setLikedError('Не удалось загрузить любимые треки');
+        const fallbackTracks = await api.getLikedTracks();
+        setCached(COLLECTION_LIKED_TRACKS_KEY, fallbackTracks);
+        setLikedTracks(fallbackTracks);
+        setLoadedOffset(fallbackTracks.length);
+        if (fallbackTracks.length > 0 || usePlayerStore.getState().likedIds.size === 0) {
+          setLikedIds(fallbackTracks.map((t) => t.id));
+        }
       }
+    },
+    [setLikedIds]
+  );
 
-      if (playlistsResult.status === 'fulfilled') {
-        setPlaylists(playlistsResult.value);
-      } else {
-        console.error('Failed to load playlists:', playlistsResult.reason);
+  const loadAll = useCallback(
+    async (force = false) => {
+      if (force) {
+        invalidateCache('collection:');
+        setRefreshing(true);
       }
+      if (!getCached<TrackItem[]>(COLLECTION_LIKED_TRACKS_KEY)) {
+        setLoadingLiked(true);
+      }
+      if (!getCached<Playlist[]>(COLLECTION_PLAYLISTS_KEY)) {
+        setLoadingPlaylists(true);
+      }
+      if (!getCached<Artist[]>(COLLECTION_ARTISTS_KEY)) {
+        setLoadingArtists(true);
+      }
+      setLikedError(null);
+      try {
+        const [refsResult, playlistsResult, artistsResult] = await Promise.allSettled([
+          cachedFetch<LikedTrackRef[]>(COLLECTION_LIKED_REFS_KEY, () => api.getLikedTrackIds(), {
+            ttlMs: 5 * 60 * 1000,
+            staleMs: 30 * 60 * 1000,
+            force,
+            onRevalidate: (freshRefs) => {
+              applyLikedRefs(freshRefs, true).catch(() => {});
+            },
+          }),
+          cachedFetch<Playlist[]>(COLLECTION_PLAYLISTS_KEY, () => api.getUserPlaylists(), {
+            ttlMs: 5 * 60 * 1000,
+            staleMs: 30 * 60 * 1000,
+            force,
+            onRevalidate: (fresh) => setPlaylists(fresh),
+          }),
+          cachedFetch<Artist[]>(COLLECTION_ARTISTS_KEY, () => api.getLikedArtists(), {
+            ttlMs: 5 * 60 * 1000,
+            staleMs: 30 * 60 * 1000,
+            force,
+            onRevalidate: (fresh) => setLikedArtists(fresh),
+          }),
+        ]);
 
-      if (artistsResult.status === 'fulfilled') {
-        setLikedArtists(artistsResult.value);
+        if (refsResult.status === 'fulfilled') {
+          await applyLikedRefs(refsResult.value, force);
+        } else {
+          console.error('Failed to load liked tracks:', refsResult.reason);
+          if (likedTracks.length === 0) {
+            setLikedError('Не удалось загрузить любимые треки');
+          }
+        }
+
+        if (playlistsResult.status === 'fulfilled') {
+          setPlaylists(playlistsResult.value);
+        } else {
+          console.error('Failed to load playlists:', playlistsResult.reason);
+        }
+
+        if (artistsResult.status === 'fulfilled') {
+          setLikedArtists(artistsResult.value);
+        }
+      } catch (e) {
+        console.error('Failed to load collection:', e);
+        if (likedTracks.length === 0) {
+          setLikedError('Не удалось загрузить любимые треки');
+        }
+      } finally {
+        setLoadingLiked(false);
+        setLoadingPlaylists(false);
+        setLoadingArtists(false);
+        setRefreshing(false);
       }
-    } catch (e) {
-      console.error('Failed to load collection:', e);
-      setLikedError('Не удалось загрузить любимые треки');
-    } finally {
-      setLoadingLiked(false);
-      setLoadingPlaylists(false);
-      setLoadingArtists(false);
-    }
-  }, [setLikedIds]);
+    },
+    [applyLikedRefs, likedTracks.length]
+  );
 
   const loadMoreLiked = useCallback(async () => {
     if (loadingMoreLiked || loadingLiked) return;
@@ -148,14 +225,29 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   }, [allLikedIds, loadedOffset, loadingLiked, loadingMoreLiked]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    loadAll(false);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (isActive && (likedTracks.length === 0 || likedError) && !loadingLiked) {
-      loadAll();
+    if (!isActive) return;
+    if ((likedTracks.length === 0 || likedError) && !loadingLiked) {
+      loadAll(false);
     }
   }, [isActive, likedTracks.length, likedError, loadingLiked, loadAll]);
+
+  // Smooth scroll to top when tapping already-active Collection tab
+  useEffect(() => {
+    if (prevScrollNonceRef.current === null) {
+      prevScrollNonceRef.current = scrollToTopNonce;
+      return;
+    }
+    if (scrollToTopNonce !== prevScrollNonceRef.current) {
+      prevScrollNonceRef.current = scrollToTopNonce;
+      if (isActive && activeRootTab === 'collection') {
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, [scrollToTopNonce, isActive, activeRootTab]);
 
   const hasMoreLiked = loadedOffset < allLikedIds.length;
   const totalLikedCounter = allLikedIds.length > 0 ? allLikedIds.length : likedTracks.length;
@@ -213,7 +305,10 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   // ==========================================
   if (isMobile) {
     return (
-      <div className="h-full w-full flex flex-col relative pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar">
+      <div
+        ref={scrollContainerRef}
+        className="h-full w-full flex flex-col relative pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar"
+      >
         <header className="sticky top-0 z-20 bg-[#10131C]/82 backdrop-blur-xl px-page-margin pt-[calc(10px+var(--sat,0px))] pb-gutter-md flex items-center justify-between gap-gutter-md border-b border-white/[0.06] shrink-0">
           <h1 className="font-display text-headline-lg text-white">Коллекция</h1>
 
@@ -222,14 +317,14 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
               type="button"
               onClick={() => {
                 triggerHaptic('selection');
-                loadAll();
+                loadAll(true);
               }}
-              disabled={loadingLiked}
+              disabled={loadingLiked || refreshing}
               aria-label="Обновить коллекцию"
               title="Обновить"
               className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/[0.09] flex items-center justify-center text-dark-on-surface hover:text-accent spring-press disabled:opacity-50"
             >
-              <RefreshCw size={15} className={loadingLiked ? 'animate-spin text-accent' : ''} />
+              <RefreshCw size={15} className={loadingLiked || refreshing ? 'animate-spin text-accent' : ''} />
             </button>
 
             <button
@@ -283,6 +378,9 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
         )}
 
         <main className="flex-1 flex flex-col gap-7 px-page-margin pt-4">
+          {/* 0. Monthly Top Artists Highlight */}
+          <MonthlyTopArtists variant="compact" />
+
           {/* 1. Playlists Shelf */}
           <section className="flex flex-col gap-gutter-md" aria-labelledby="playlists-shelf-title">
             <div className="flex items-baseline justify-between">
@@ -295,10 +393,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
             </div>
 
             {loadingPlaylists ? (
-              <div className="flex items-center gap-gutter-sm text-muted font-mono text-label-sm py-4">
-                <Loader2 size={16} className="animate-spin text-accent" />
-                <span>Загрузка плейлистов...</span>
-              </div>
+              <CardsGridSkeleton count={3} variant="sm" />
             ) : visiblePlaylists.length === 0 ? (
               <div className="text-muted text-body-sm py-3">Плейлистов не найдено</div>
             ) : (
@@ -405,16 +500,13 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
             </div>
 
             {loadingLiked ? (
-              <div className="flex items-center gap-gutter-sm text-muted font-mono text-label-sm py-8 justify-center">
-                <Loader2 size={18} className="animate-spin text-accent" />
-                <span>Загрузка любимых треков...</span>
-              </div>
+              <TrackListSkeleton count={8} showAlbum={false} />
             ) : likedError && visibleLiked.length === 0 ? (
               <div className="flex flex-col items-center gap-3 py-10 text-center">
                 <p className="text-muted text-body-sm font-mono">{likedError}</p>
                 <button
                   type="button"
-                  onClick={loadAll}
+                  onClick={() => loadAll(true)}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent text-white text-label-md font-semibold spring-press"
                 >
                   <RefreshCw size={14} />
@@ -491,7 +583,10 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
   // DESKTOP VIEW (Adaptive Container + Artists Tab)
   // ==========================================
   return (
-    <div className="h-full overflow-y-auto no-scrollbar px-6 lg:px-10 py-6 pb-28 text-dark-on-surface">
+    <div
+      ref={scrollContainerRef}
+      className="h-full overflow-y-auto no-scrollbar px-6 lg:px-10 py-6 pb-28 text-dark-on-surface"
+    >
       <div className="ym-page-container flex flex-col gap-6">
         {/* Top Header & Sub-Tab Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
@@ -568,19 +663,19 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
           )}
         </div>
 
+        {/* Monthly Top Artists Highlight */}
+        <MonthlyTopArtists variant="full" />
+
         {/* Main Content Area */}
         {subTab === 'liked' ? (
           loadingLiked ? (
-            <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
-              <Loader2 size={24} className="animate-spin text-accent" />
-              <span>ЗАГРУЗКА ЛЮБИМЫХ ТРЕКОВ...</span>
-            </div>
+            <TrackListSkeleton count={10} showAlbum={true} />
           ) : likedError && visibleLiked.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
               <p className="text-muted font-mono text-body-sm">{likedError}</p>
               <button
                 type="button"
-                onClick={loadAll}
+                onClick={() => loadAll(true)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-accent text-white text-label-sm font-semibold spring-press"
               >
                 <RefreshCw size={14} />
@@ -623,10 +718,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
           )
         ) : subTab === 'playlists' ? (
           loadingPlaylists ? (
-            <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
-              <Loader2 size={24} className="animate-spin text-accent" />
-              <span>ЗАГРУЗКА ПЛЕЙЛИСТОВ...</span>
-            </div>
+            <CardsGridSkeleton count={8} variant="default" />
           ) : playlists.length === 0 ? (
             <div className="text-center text-muted py-20 font-mono text-body-sm">
               Плейлистов пока нет.
@@ -663,10 +755,7 @@ export function CollectionPage({ onSelectTab: _onSelectTab, isActive }: Collecti
             </div>
           )
         ) : loadingArtists ? (
-          <div className="flex items-center justify-center h-48 gap-3 text-muted font-mono text-label-md">
-            <Loader2 size={24} className="animate-spin text-accent" />
-            <span>ЗАГРУЗКА АРТИСТОВ...</span>
-          </div>
+          <CardsGridSkeleton count={8} variant="artist" />
         ) : likedArtists.length === 0 ? (
           <div className="text-center text-muted py-20 font-mono text-body-sm">
             Пока нет любимых исполнителей. Ставьте лайк артистам на их странице или в поиске.

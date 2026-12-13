@@ -1,17 +1,19 @@
 use anyhow::{anyhow, Result};
 use axum::{
     body::Body,
-    extract::{Path, Request},
-    http::{header, StatusCode},
+    extract::{Path, Query, Request},
+    http::{header, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
+use futures_util::StreamExt;
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeFile;
@@ -26,6 +28,22 @@ use crate::models::StreamInfoDto;
 static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 static CACHE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static RESOLVED_CACHE: RwLock<Option<HashMap<String, CachedStreamEntry>>> = RwLock::new(None);
+static EXTERNAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+const RESOLVED_CACHE_TTL_SECS: u64 = 40 * 60; // 40 minutes
+const RESOLVED_CACHE_MAX_ENTRIES: usize = 500;
+
+fn get_external_client() -> &'static reqwest::Client {
+    EXTERNAL_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .build()
+            .expect("Failed to build external stream client")
+    })
+}
 
 #[derive(Clone)]
 struct CachedStreamEntry {
@@ -50,14 +68,21 @@ fn get_cached_resolved(cache_key: &str) -> Option<CachedStreamEntry> {
 fn set_cached_resolved(cache_key: String, entry: CachedStreamEntry) {
     let mut guard = RESOLVED_CACHE.write();
     let map = guard.get_or_insert_with(HashMap::new);
-    if map.len() > 200 {
+    if map.len() > RESOLVED_CACHE_MAX_ENTRIES {
         let now = Instant::now();
         map.retain(|_, v| v.expires_at > now);
-        if map.len() > 200 {
+        if map.len() > RESOLVED_CACHE_MAX_ENTRIES {
             map.clear();
         }
     }
     map.insert(cache_key, entry);
+}
+
+fn invalidate_cached_resolved(cache_key: &str) {
+    let mut guard = RESOLVED_CACHE.write();
+    if let Some(map) = guard.as_mut() {
+        map.remove(cache_key);
+    }
 }
 
 pub fn init_proxy(data_dir: &str) -> Result<u16> {
@@ -87,6 +112,7 @@ pub fn init_proxy(data_dir: &str) -> Result<u16> {
             let app = Router::new()
                 .route("/stream/:track_id", get(stream_handler))
                 .route("/info/:track_id", get(info_handler))
+                .route("/external", get(external_stream_handler))
                 .route("/health", get(|| async { "OK" }))
                 .layer(CorsLayer::permissive());
 
@@ -116,6 +142,12 @@ pub fn get_proxy_port() -> u16 {
 pub fn get_stream_url(track_id: &str) -> String {
     let port = get_proxy_port();
     format!("http://127.0.0.1:{}/stream/{}", port, track_id)
+}
+
+pub fn get_external_proxy_url(target_url: &str) -> String {
+    let port = get_proxy_port();
+    let encoded: String = url::form_urlencoded::byte_serialize(target_url.as_bytes()).collect();
+    format!("http://127.0.0.1:{}/external?url={}", port, encoded)
 }
 
 fn current_preferred_quality() -> String {
@@ -250,7 +282,9 @@ async fn stream_handler(Path(track_id): Path<String>, req: Request) -> Response 
     }
 
     // 2. Not cached: resolve direct audio URL from Yandex (supports FLAC via /get-file-info + MP3 fallback)
-    let resolved = match resolve_track_stream(&track_id, &preferred_quality).await {
+    let cache_key = format!("{}:{}", track_id, preferred_quality);
+    let was_cached = get_cached_resolved(&cache_key).is_some();
+    let mut resolved = match resolve_track_stream(&track_id, &preferred_quality).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("Failed to resolve track direct URL for {}: {}", track_id, e);
@@ -260,19 +294,42 @@ async fn stream_handler(Path(track_id): Path<String>, req: Request) -> Response 
 
     // 3. Proxy request to Yandex MDS with Range header if present
     let client = http::get_stream_client();
-    let mut upstream_req = client.get(&resolved.direct_url);
-
     let range_header = req.headers().get(header::RANGE).cloned();
+
+    let mut upstream_req = client.get(&resolved.direct_url);
     if let Some(ref range) = range_header {
         upstream_req = upstream_req.header(header::RANGE, range);
     }
 
-    let upstream_res = match upstream_req.send().await {
+    let mut upstream_res = match upstream_req.send().await {
         Ok(res) => res,
         Err(e) => {
             return (StatusCode::BAD_GATEWAY, format!("Error connecting to audio source: {}", e)).into_response();
         }
     };
+
+    // If a cached signed URL expired early (401/403/404/410), invalidate and re-resolve once transparently
+    if was_cached
+        && matches!(
+            upstream_res.status(),
+            StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::NOT_FOUND
+                | StatusCode::GONE
+        )
+    {
+        invalidate_cached_resolved(&cache_key);
+        if let Ok(fresh) = resolve_track_stream(&track_id, &preferred_quality).await {
+            resolved = fresh;
+            let mut retry_req = client.get(&resolved.direct_url);
+            if let Some(ref range) = range_header {
+                retry_req = retry_req.header(header::RANGE, range);
+            }
+            if let Ok(retry_res) = retry_req.send().await {
+                upstream_res = retry_res;
+            }
+        }
+    }
 
     let status = upstream_res.status();
     let upstream_headers = upstream_res.headers().clone();
@@ -387,7 +444,7 @@ async fn resolve_track_stream(track_id: &str, preferred_quality: &str) -> Result
                         codec: file_info.codec,
                         bitrate,
                         quality: preferred_quality.to_string(),
-                        expires_at: Instant::now() + Duration::from_secs(180),
+                        expires_at: Instant::now() + Duration::from_secs(RESOLVED_CACHE_TTL_SECS),
                     };
                     set_cached_resolved(cache_key, entry.clone());
                     return Ok(entry);
@@ -508,7 +565,7 @@ async fn resolve_via_download_info(track_id: &str, preferred_quality: &str) -> R
                         codec,
                         bitrate,
                         quality: preferred_quality.to_string(),
-                        expires_at: Instant::now() + Duration::from_secs(180),
+                        expires_at: Instant::now() + Duration::from_secs(RESOLVED_CACHE_TTL_SECS),
                     });
                 }
             }
@@ -530,7 +587,7 @@ async fn resolve_via_download_info(track_id: &str, preferred_quality: &str) -> R
         codec,
         bitrate,
         quality: preferred_quality.to_string(),
-        expires_at: Instant::now() + Duration::from_secs(180),
+        expires_at: Instant::now() + Duration::from_secs(RESOLVED_CACHE_TTL_SECS),
     })
 }
 
@@ -543,5 +600,382 @@ fn extract_tag(xml: &str, tag: &str) -> Option<String> {
         Some(xml[start..end].to_string())
     } else {
         None
+    }
+}
+
+// ==================== EXTERNAL AUDIO PROXY (WITH SSRF PROTECTION) ====================
+
+#[derive(serde::Deserialize)]
+struct ExternalQuery {
+    url: String,
+}
+
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64) // 100.64.0.0/10 CGNAT
+        || octets[0] >= 240 // 240.0.0.0/4 reserved
+}
+
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    let seg0 = ip.segments()[0];
+    // fc00::/7 Unique Local, fe80::/10 Link-Local, fec0::/10 Site-Local
+    if (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xffc0) == 0xfec0 {
+        return true;
+    }
+    if let Some(v4) = ip.to_ipv4() {
+        return is_blocked_ipv4(v4);
+    }
+    false
+}
+
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_ipv4(v4),
+        IpAddr::V6(v6) => is_blocked_ipv6(v6),
+    }
+}
+
+fn is_allowed_external_host(host: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github.com",
+        "cdn.jsdelivr.net",
+        "fastly.jsdelivr.net",
+        "gcore.jsdelivr.net",
+    ];
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    EXACT.iter().any(|d| h == *d || h.ends_with(&format!(".{}", d)))
+        || h.ends_with(".githubusercontent.com")
+        || h.ends_with(".jsdelivr.net")
+}
+
+async fn validate_external_url(raw: &str) -> Result<url::Url, (StatusCode, String)> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid external URL".to_string()))?;
+
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Only http and https schemes are allowed".to_string(),
+            ));
+        }
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Credentials in URL are not allowed".to_string(),
+        ));
+    }
+
+    let host = parsed
+        .host()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing host in URL".to_string()))?;
+
+    match host {
+        url::Host::Ipv4(_) | url::Host::Ipv6(_) => {
+            // IP literals are never on the FckCensor CDN allowlist
+            return Err((StatusCode::FORBIDDEN, "Host is not in the external audio allowlist".to_string()));
+        }
+        url::Host::Domain(domain) => {
+            let d = domain.to_ascii_lowercase();
+            let d_trimmed = d.trim_end_matches('.');
+            if !is_allowed_external_host(d_trimmed) {
+                return Err((StatusCode::FORBIDDEN, "Host is not in the external audio allowlist".to_string()));
+            }
+            if d_trimmed == "localhost"
+                || d_trimmed.ends_with(".localhost")
+                || d_trimmed.ends_with(".local")
+                || d_trimmed.ends_with(".internal")
+                || d_trimmed.ends_with(".lan")
+                || d_trimmed.ends_with(".home.arpa")
+                || d_trimmed == "metadata"
+                || d_trimmed == "metadata.google.internal"
+            {
+                return Err((StatusCode::FORBIDDEN, "Local hostname blocked".to_string()));
+            }
+
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            let addrs = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|_| (StatusCode::BAD_GATEWAY, "Failed to resolve host".to_string()))?;
+
+            let mut resolved_any = false;
+            for sock_addr in addrs {
+                resolved_any = true;
+                if is_blocked_ip(sock_addr.ip()) {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "Host resolves to private/local IP".to_string(),
+                    ));
+                }
+            }
+            if !resolved_any {
+                return Err((StatusCode::BAD_GATEWAY, "Host resolved to no addresses".to_string()));
+            }
+        }
+    }
+
+    Ok(parsed)
+}
+
+fn sniff_audio_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && &bytes[0..3] == b"ID3" {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
+        return Some("audio/flac");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
+        return Some("audio/ogg");
+    }
+    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        return Some("audio/mp4");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"RIFF" {
+        return Some("audio/wav");
+    }
+    None
+}
+
+fn infer_external_audio_mime_from_meta(url_str: &str, upstream_ct: Option<&str>) -> Option<String> {
+    if let Some(ct) = upstream_ct {
+        let lower = ct.to_ascii_lowercase();
+        let base_ct = lower.split(';').next().unwrap_or("").trim();
+        if base_ct.starts_with("audio/") || base_ct == "video/mp4" {
+            return Some(ct.to_string());
+        }
+    }
+    let path_lower = url_str
+        .split('?')
+        .next()
+        .unwrap_or(url_str)
+        .to_ascii_lowercase();
+    if path_lower.ends_with(".flac") {
+        Some("audio/flac".to_string())
+    } else if path_lower.ends_with(".m4a") || path_lower.ends_with(".mp4") {
+        Some("audio/mp4".to_string())
+    } else if path_lower.ends_with(".ogg") || path_lower.ends_with(".oga") {
+        Some("audio/ogg".to_string())
+    } else if path_lower.ends_with(".opus") {
+        Some("audio/opus".to_string())
+    } else if path_lower.ends_with(".wav") {
+        Some("audio/wav".to_string())
+    } else if path_lower.ends_with(".aac") {
+        Some("audio/aac".to_string())
+    } else if path_lower.ends_with(".webm") {
+        Some("audio/webm".to_string())
+    } else if path_lower.ends_with(".mp3") {
+        Some("audio/mpeg".to_string())
+    } else {
+        None
+    }
+}
+
+async fn external_stream_handler(Query(query): Query<ExternalQuery>, req: Request) -> Response {
+    let mut current_url = match validate_external_url(&query.url).await {
+        Ok(u) => u,
+        Err((code, msg)) => return (code, msg).into_response(),
+    };
+
+    let client = get_external_client();
+    let is_head = req.method() == Method::HEAD;
+    let range_header = req.headers().get(header::RANGE).cloned();
+    let ua = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) YMDesktop/{}",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    let mut redirects = 0u8;
+    let upstream_res = loop {
+        let mut req_builder = if is_head {
+            client.head(current_url.as_str())
+        } else {
+            client.get(current_url.as_str())
+        };
+        req_builder = req_builder
+            .header(header::USER_AGENT, &ua)
+            .header(header::ACCEPT, "*/*");
+        if let Some(ref range) = range_header {
+            req_builder = req_builder.header(header::RANGE, range);
+        }
+
+        let resp = match req_builder.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("External audio fetch error: {}", e),
+                )
+                    .into_response();
+            }
+        };
+
+        let status = resp.status();
+        if matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            if redirects >= 5 {
+                return (StatusCode::BAD_GATEWAY, "Too many redirects").into_response();
+            }
+            let Some(loc) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                break resp;
+            };
+            let next_joined = match current_url.join(loc) {
+                Ok(u) => u,
+                Err(_) => return (StatusCode::BAD_GATEWAY, "Invalid redirect URL").into_response(),
+            };
+            current_url = match validate_external_url(next_joined.as_str()).await {
+                Ok(u) => u,
+                Err((code, msg)) => return (code, msg).into_response(),
+            };
+            redirects += 1;
+            continue;
+        }
+
+        break resp;
+    };
+
+    let status = upstream_res.status();
+    let upstream_headers = upstream_res.headers().clone();
+    let upstream_ct = upstream_headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let inferred_mime = infer_external_audio_mime_from_meta(current_url.as_str(), upstream_ct);
+
+    let (content_type, body) = if is_head {
+        (
+            inferred_mime.unwrap_or_else(|| "audio/mpeg".to_string()),
+            Body::empty(),
+        )
+    } else if let Some(mime) = inferred_mime {
+        (mime, Body::from_stream(upstream_res.bytes_stream()))
+    } else {
+        // Upstream returned application/octet-stream or missing Content-Type (e.g. raw.githubusercontent.com)
+        // Sniff magic bytes on first chunk and never forward nosniff / octet-stream so Safari/WKWebView plays cleanly.
+        let mut stream = upstream_res.bytes_stream();
+        let mut first_chunk = None;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(chunk) if chunk.is_empty() => continue,
+                Ok(chunk) => {
+                    first_chunk = Some(chunk);
+                    break;
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        format!("External audio read error: {}", e),
+                    )
+                        .into_response();
+                }
+            }
+        }
+
+        if let Some(chunk) = first_chunk {
+            let mime = sniff_audio_mime(&chunk).unwrap_or("audio/mpeg").to_string();
+            let chained = futures_util::stream::once(async move { Ok::<_, reqwest::Error>(chunk) })
+                .chain(stream);
+            (mime, Body::from_stream(chained))
+        } else {
+            ("audio/mpeg".to_string(), Body::empty())
+        }
+    };
+
+    let mut response_builder = Response::builder().status(status);
+    for (name, val) in upstream_headers.iter() {
+        if name == header::CONTENT_LENGTH
+            || name == header::CONTENT_RANGE
+            || name == header::ETAG
+            || name == header::LAST_MODIFIED
+        {
+            response_builder = response_builder.header(name, val);
+        }
+    }
+
+    // Explicitly omit X-Content-Type-Options: nosniff and force audio/* MIME for Safari/iOS/WKWebView
+    response_builder = response_builder
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+
+    response_builder.body(body).unwrap_or_else(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, "Failed to stream external audio").into_response()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ssrf_ip_checks() {
+        assert!(is_blocked_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(is_blocked_ipv4(Ipv4Addr::new(10, 0, 0, 5)));
+        assert!(is_blocked_ipv4(Ipv4Addr::new(172, 16, 0, 1)));
+        assert!(is_blocked_ipv4(Ipv4Addr::new(192, 168, 1, 1)));
+        assert!(is_blocked_ipv4(Ipv4Addr::new(169, 254, 169, 254)));
+        assert!(is_blocked_ipv4(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(is_blocked_ipv4(Ipv4Addr::new(0, 0, 0, 0)));
+        assert!(!is_blocked_ipv4(Ipv4Addr::new(1, 1, 1, 1)));
+        assert!(!is_blocked_ipv4(Ipv4Addr::new(140, 82, 121, 4)));
+
+        assert!(is_blocked_ipv6(Ipv6Addr::LOCALHOST));
+        assert!(is_blocked_ipv6(Ipv6Addr::UNSPECIFIED));
+        assert!(is_blocked_ipv6("fe80::1".parse().unwrap()));
+        assert!(is_blocked_ipv6("fc00::1".parse().unwrap()));
+        assert!(is_blocked_ipv6("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_blocked_ipv6("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_external_host_allowlist() {
+        assert!(is_allowed_external_host("raw.githubusercontent.com"));
+        assert!(is_allowed_external_host("cdn.jsdelivr.net"));
+        assert!(is_allowed_external_host("github.com"));
+        assert!(is_allowed_external_host("objects.githubusercontent.com"));
+        assert!(is_allowed_external_host("foo.githubusercontent.com"));
+        assert!(is_allowed_external_host("RAW.GitHubUserContent.com".to_ascii_lowercase().as_str()));
+        assert!(!is_allowed_external_host("example.com"));
+        assert!(!is_allowed_external_host("evil-githubusercontent.com"));
+        assert!(!is_allowed_external_host("githubusercontent.com.evil.com"));
+        assert!(!is_allowed_external_host("notgithub.com"));
+        assert!(!is_allowed_external_host("1.1.1.1"));
+    }
+
+    #[test]
+    fn test_sniff_audio_mime() {
+        assert_eq!(sniff_audio_mime(b"ID3\x03\x00"), Some("audio/mpeg"));
+        assert_eq!(sniff_audio_mime(&[0xFF, 0xFB, 0x90, 0x00]), Some("audio/mpeg"));
+        assert_eq!(sniff_audio_mime(b"fLaC\x00\x00"), Some("audio/flac"));
+        assert_eq!(sniff_audio_mime(b"OggS\x00\x02"), Some("audio/ogg"));
+        assert_eq!(sniff_audio_mime(b"\x00\x00\x00\x18ftypM4A "), Some("audio/mp4"));
+        assert_eq!(sniff_audio_mime(b"RIFF\x24\x00\x00\x00WAVE"), Some("audio/wav"));
+        assert_eq!(sniff_audio_mime(b"unknown"), None);
     }
 }

@@ -138,6 +138,7 @@ export function PlayerBar() {
   const waveMode = usePlayerStore((s) => s.waveMode);
   const streamMeta = usePlayerStore((s) => s.streamMeta);
   const likedIds = usePlayerStore((s) => s.likedIds);
+  const currentTrackCensor = usePlayerStore((s) => s.currentTrackCensor);
 
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const playNext = usePlayerStore((s) => s.playNext);
@@ -147,6 +148,14 @@ export function PlayerBar() {
   const toggleRepeat = usePlayerStore((s) => s.toggleRepeat);
   const toggleLike = usePlayerStore((s) => s.toggleLike);
   const dislikeWaveTrack = usePlayerStore((s) => s.dislikeWaveTrack);
+  const toggleCurrentTrackCensor = usePlayerStore((s) => s.toggleCurrentTrackCensor);
+
+  const censorActive = Boolean(currentTrackCensor?.active);
+  const censorHasReplacement = Boolean(currentTrackCensor?.hasReplacement);
+  const censorTooltip =
+    currentTrackCensor?.reason === 'restored'
+      ? 'Восстановлен удалённый трек (FckCensor)'
+      : 'Убраны запикивания (FckCensor)';
 
   const trackLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
   const isLossless = Boolean(streamMeta && streamMeta.codec.toLowerCase().includes('flac'));
@@ -214,10 +223,19 @@ export function PlayerBar() {
                 <button
                   type="button"
                   onClick={() => setNowPlayingOpen(true)}
-                  className="block max-w-full text-left font-title text-[14px] font-bold text-white truncate hover:text-accent transition-colors cursor-pointer leading-snug"
-                  title={currentTrack.title}
+                  className="flex items-center max-w-full text-left font-title text-[14px] font-bold text-white hover:text-accent transition-colors cursor-pointer leading-snug"
+                  title={censorActive ? `${currentTrack.title} * — ${censorTooltip}` : currentTrack.title}
                 >
-                  {currentTrack.title}
+                  <span className="truncate">{currentTrack.title}</span>
+                  {censorActive && (
+                    <span
+                      title={censorTooltip}
+                      aria-label={censorTooltip}
+                      className="ml-0.5 text-accent font-extrabold shrink-0"
+                    >
+                      *
+                    </span>
+                  )}
                 </button>
                 <div className="text-xs text-dark-on-surface-variant truncate mt-0.5">
                   <ArtistLinks
@@ -332,8 +350,33 @@ export function PlayerBar() {
           />
         </div>
 
-        {/* RIGHT: Quality, EQ, Lyrics/Queue & Volume */}
+        {/* RIGHT: FckCensor Toggle, Quality, EQ, Lyrics/Queue & Volume */}
         <div className="flex items-center justify-end gap-1.5 lg:gap-2 w-[30%] min-w-0">
+          {censorHasReplacement && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                toggleCurrentTrackCensor();
+              }}
+              aria-pressed={censorActive}
+              title={
+                censorActive
+                  ? `${censorTooltip}. Нажмите, чтобы переключить на оригинал Яндекса`
+                  : 'Играет оригинал Яндекса. Нажмите, чтобы включить версию без цензуры (FckCensor)'
+              }
+              className={`inline-flex items-center gap-1 px-2.5 h-7 rounded-full border text-[11px] font-semibold transition-all spring-press cursor-pointer shrink-0 ${
+                censorActive
+                  ? 'bg-accent/15 border-accent/45 text-accent hover:bg-accent/25'
+                  : 'bg-white/[0.05] border-white/[0.12] text-dark-on-surface-variant hover:text-white hover:border-white/25'
+              }`}
+            >
+              <span className="truncate max-w-[130px]">
+                {censorActive ? 'Без цензуры *' : 'Оригинал Яндекса'}
+              </span>
+            </button>
+          )}
+
           {qualityTag && (
             <span
               className={`hidden xl:inline-flex font-mono text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${

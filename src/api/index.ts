@@ -11,16 +11,27 @@ import type {
   ExternalArtistMeta,
   LandingData,
   LikedTrackRef,
+  PlayAudioParams,
   Playlist,
   RotorStation,
   SearchResults,
   StreamInfo,
   SyncedLyrics,
   TrackItem,
+  YandexHistoryItem,
 } from '../types';
 import * as web from './webAdapter';
 
-export type { CustomWaveOptions };
+export type { CustomWaveOptions, PlayAudioParams, YandexHistoryItem };
+
+function normalizeRotorStation(station: RotorStation): RotorStation {
+  const sid = station.radio_session_id || station.radioSessionId || undefined;
+  return {
+    ...station,
+    radio_session_id: sid,
+    radioSessionId: sid,
+  };
+}
 
 // Auth
 export async function login(token: string): Promise<AuthStatus> {
@@ -47,6 +58,16 @@ export async function extractTokenFromCookies(cookies: string): Promise<string> 
 export async function getStreamUrl(trackId: string): Promise<string> {
   if (!isTauri()) return web.getStreamUrl(trackId);
   return invoke('cmd_get_stream_url', { trackId });
+}
+
+export async function getExternalProxyUrl(url: string): Promise<string> {
+  if (!isTauri()) return web.getExternalProxyUrl(url);
+  return invoke('cmd_get_external_proxy_url', { url });
+}
+
+export function getPreResolvedWebExternalProxyUrl(url: string): string | null {
+  if (isTauri()) return null;
+  return web.buildWebExternalProxyUrl(url);
 }
 
 export function getPreResolvedWebStreamUrl(trackId: string): string | null {
@@ -87,19 +108,46 @@ export async function getLyrics(
 
 // Rotor («Моя волна»)
 export async function startMyWave(): Promise<RotorStation> {
-  if (!isTauri()) return web.startMyWave();
-  return invoke('cmd_start_my_wave');
+  if (!isTauri()) return normalizeRotorStation(await web.startMyWave());
+  return normalizeRotorStation(await invoke<RotorStation>('cmd_start_my_wave'));
 }
 
 export async function getStationTracks(
   stationId: string,
-  lastTrackId?: string
+  lastTrackId?: string,
+  radioSessionId?: string,
+  queue?: string[]
 ): Promise<RotorStation> {
-  if (!isTauri()) return web.getStationTracks(stationId, lastTrackId);
-  return invoke('cmd_get_station_tracks', {
-    stationId,
-    lastTrackId: lastTrackId || null,
-  });
+  if (!isTauri()) {
+    return normalizeRotorStation(
+      await web.getStationTracks(stationId, lastTrackId, radioSessionId, queue)
+    );
+  }
+  return normalizeRotorStation(
+    await invoke<RotorStation>('cmd_get_station_tracks', {
+      stationId,
+      lastTrackId: lastTrackId || null,
+      radioSessionId: radioSessionId || null,
+      queue: queue && queue.length > 0 ? queue : null,
+    })
+  );
+}
+
+export async function getRotorSessionTracks(
+  radioSessionId: string,
+  queue: string[],
+  stationId?: string
+): Promise<RotorStation> {
+  if (!isTauri()) {
+    return normalizeRotorStation(await web.getRotorSessionTracks(radioSessionId, queue, stationId));
+  }
+  return normalizeRotorStation(
+    await invoke<RotorStation>('cmd_get_rotor_session_tracks', {
+      radioSessionId,
+      queue,
+      stationId: stationId || null,
+    })
+  );
 }
 
 export async function sendRotorFeedback(
@@ -108,7 +156,8 @@ export async function sendRotorFeedback(
   trackId: string,
   albumId?: string,
   feedbackType = 'trackStarted',
-  totalPlayedSeconds?: number
+  totalPlayedSeconds?: number,
+  radioSessionId?: string
 ): Promise<void> {
   if (!isTauri()) {
     return web.sendRotorFeedback(
@@ -117,7 +166,8 @@ export async function sendRotorFeedback(
       trackId,
       albumId,
       feedbackType,
-      totalPlayedSeconds
+      totalPlayedSeconds,
+      radioSessionId
     );
   }
   return invoke('cmd_send_rotor_feedback', {
@@ -127,7 +177,27 @@ export async function sendRotorFeedback(
     albumId: albumId || null,
     feedbackType,
     totalPlayedSeconds: totalPlayedSeconds || null,
+    radioSessionId: radioSessionId || null,
   });
+}
+
+// Official Yandex Listening History Sync & History Fetch
+export async function reportPlayAudio(params: PlayAudioParams): Promise<void> {
+  if (!isTauri()) return web.reportPlayAudio(params);
+  try {
+    await invoke('cmd_report_play_audio', { params });
+  } catch (err) {
+    console.warn('[reportPlayAudio] Tauri command failed:', err);
+  }
+}
+
+export async function getYandexHistory(): Promise<YandexHistoryItem[]> {
+  if (!isTauri()) return web.getYandexHistory();
+  try {
+    return await invoke<YandexHistoryItem[]>('cmd_get_yandex_history');
+  } catch {
+    return [];
+  }
 }
 
 // Library & Search
@@ -172,8 +242,10 @@ export async function getPlaylistTracks(kind: number, owner?: string): Promise<T
 }
 
 export async function startEntityWave(entityType: string, entityId: string): Promise<RotorStation> {
-  if (!isTauri()) return web.startEntityWave(entityType, entityId);
-  return invoke('cmd_start_entity_wave', { entityType, entityId });
+  if (!isTauri()) return normalizeRotorStation(await web.startEntityWave(entityType, entityId));
+  return normalizeRotorStation(
+    await invoke<RotorStation>('cmd_start_entity_wave', { entityType, entityId })
+  );
 }
 
 export async function searchMusic(query: string): Promise<SearchResults> {
@@ -190,8 +262,8 @@ export async function getSuggestions(query: string): Promise<string[]> {
 export async function startCustomWave(
   options: CustomWaveOptions
 ): Promise<RotorStation> {
-  if (!isTauri()) return web.startCustomWave(options);
-  return invoke('cmd_start_custom_wave', { options });
+  if (!isTauri()) return normalizeRotorStation(await web.startCustomWave(options));
+  return normalizeRotorStation(await invoke<RotorStation>('cmd_start_custom_wave', { options }));
 }
 
 // Audio Quality & Equalizer

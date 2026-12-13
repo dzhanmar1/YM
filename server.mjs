@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -19,7 +20,7 @@ const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
 const BUILD_STARTED_AT = new Date().toISOString();
 
-let APP_VERSION = '0.5.3';
+let APP_VERSION = '0.6.0';
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
   if (pkgJson?.version) APP_VERSION = String(pkgJson.version);
@@ -41,8 +42,10 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
 };
 
-// In-memory stream resolution cache to avoid redundant Yandex API round-trips on Range requests (3 min TTL)
-const STREAM_CACHE_TTL_MS = 3 * 60 * 1000;
+// In-memory stream resolution cache to avoid redundant Yandex API round-trips (40 min TTL)
+const STREAM_CACHE_TTL_MS = 40 * 60 * 1000;
+const UID_CACHE_TTL_MS = 60 * 60 * 1000;
+const tokenUidCache = new Map();
 
 // Polite MusicBrainz + Wikipedia metadata cache & rate-limit queue (1.1s between MB requests)
 const MB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -235,7 +238,7 @@ async function resolveAlbumExternalMeta(title, artist) {
     return empty;
   }
 }
-const STREAM_CACHE_MAX = 250;
+const STREAM_CACHE_MAX = 500;
 const streamResolveCache = new Map();
 
 function getCachedStream(key) {
@@ -257,6 +260,470 @@ function setCachedStream(key, value) {
     value,
     expiresAt: Date.now() + STREAM_CACHE_TTL_MS,
   });
+}
+
+function invalidateCachedStream(key) {
+  streamResolveCache.delete(key);
+}
+
+// ==================== SSRF PROTECTION & EXTERNAL AUDIO STREAMING ====================
+
+function isBlockedIpv4(ip) {
+  const parts = ip.split('.').map((n) => parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 100 && (b & 0xc0) === 64) return true; // 100.64.0.0/10 CGNAT
+  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
+  return false;
+}
+
+function isBlockedIpv6(ip) {
+  const clean = ip.toLowerCase().split('%')[0];
+  if (clean === '::1' || clean === '::' || clean === '0:0:0:0:0:0:0:1' || clean === '0:0:0:0:0:0:0:0') {
+    return true;
+  }
+  if (clean.startsWith('::ffff:')) {
+    const mapped = clean.slice('::ffff:'.length);
+    if (net.isIPv4(mapped)) return isBlockedIpv4(mapped);
+    // Hex form ::ffff:7f00:1
+    const hexParts = mapped.split(':');
+    if (hexParts.length === 2) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+        const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isBlockedIpv4(v4);
+      }
+    }
+    return true;
+  }
+  if (clean.startsWith('fc') || clean.startsWith('fd')) return true; // fc00::/7 ULA
+  if (clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+    return true; // fe80::/10 link-local
+  }
+  if (clean.startsWith('fec') || clean.startsWith('fed') || clean.startsWith('fee') || clean.startsWith('fef')) {
+    return true; // fec0::/10 site-local
+  }
+  if (clean.startsWith('ff')) return true; // ff00::/8 multicast
+  return false;
+}
+
+function isBlockedIp(ip) {
+  const ver = net.isIP(ip);
+  if (ver === 4) return isBlockedIpv4(ip);
+  if (ver === 6) return isBlockedIpv6(ip);
+  return true;
+}
+
+const EXTERNAL_HOST_ALLOWLIST = [
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github.com',
+  'cdn.jsdelivr.net',
+  'fastly.jsdelivr.net',
+  'gcore.jsdelivr.net',
+];
+
+function isAllowedExternalHost(host) {
+  const h = String(host || '').trim().replace(/\.$/, '').toLowerCase();
+  if (!h) return false;
+  for (const d of EXTERNAL_HOST_ALLOWLIST) {
+    if (h === d || h.endsWith(`.${d}`)) return true;
+  }
+  return h.endsWith('.githubusercontent.com') || h.endsWith('.jsdelivr.net');
+}
+
+async function validateExternalUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw Object.assign(new Error('Invalid external URL'), { status: 400 });
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('Only http and https schemes are allowed'), { status: 400 });
+  }
+  if (parsed.username || parsed.password) {
+    throw Object.assign(new Error('Credentials in URL are not allowed'), { status: 403 });
+  }
+
+  const hostRaw = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const hostTrimmed = hostRaw.replace(/\.$/, '');
+  if (!hostTrimmed) {
+    throw Object.assign(new Error('Missing host in URL'), { status: 400 });
+  }
+
+  const ipVer = net.isIP(hostTrimmed);
+  if (ipVer === 4 || ipVer === 6) {
+    // IP literals are never on the FckCensor CDN allowlist
+    throw Object.assign(new Error('Host is not in the external audio allowlist'), { status: 403 });
+  }
+
+  if (!isAllowedExternalHost(hostTrimmed)) {
+    throw Object.assign(new Error('Host is not in the external audio allowlist'), { status: 403 });
+  }
+
+  if (
+    hostTrimmed === 'localhost' ||
+    hostTrimmed.endsWith('.localhost') ||
+    hostTrimmed.endsWith('.local') ||
+    hostTrimmed.endsWith('.internal') ||
+    hostTrimmed.endsWith('.lan') ||
+    hostTrimmed.endsWith('.home.arpa') ||
+    hostTrimmed === 'metadata' ||
+    hostTrimmed === 'metadata.google.internal'
+  ) {
+    throw Object.assign(new Error('Local hostname blocked'), { status: 403 });
+  }
+
+  let addresses;
+  try {
+    addresses = await dns.promises.lookup(hostTrimmed, { all: true });
+  } catch {
+    throw Object.assign(new Error('Failed to resolve host'), { status: 502 });
+  }
+
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    throw Object.assign(new Error('Host resolved to no addresses'), { status: 502 });
+  }
+
+  for (const addr of addresses) {
+    if (isBlockedIp(addr.address)) {
+      throw Object.assign(new Error('Host resolves to private/local IP'), { status: 403 });
+    }
+  }
+
+  return parsed;
+}
+
+function sniffAudioMime(buf) {
+  if (!buf || buf.length < 2) return null;
+  if (buf.length >= 3 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return 'audio/mpeg'; // ID3
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return 'audio/mpeg'; // MPEG frame sync
+  if (buf.length >= 4 && buf[0] === 0x66 && buf[1] === 0x4c && buf[2] === 0x61 && buf[3] === 0x43) return 'audio/flac'; // fLaC
+  if (buf.length >= 4 && buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) return 'audio/ogg'; // OggS
+  if (buf.length >= 8 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) return 'audio/mp4'; // ftyp
+  if (buf.length >= 4 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46) return 'audio/wav'; // RIFF
+  return null;
+}
+
+function inferExternalAudioMimeFromMeta(urlStr, upstreamCt) {
+  if (upstreamCt) {
+    const baseCt = String(upstreamCt).toLowerCase().split(';')[0].trim();
+    if (baseCt.startsWith('audio/') || baseCt === 'video/mp4') {
+      return upstreamCt;
+    }
+  }
+  const pathLower = String(urlStr || '').split('?')[0].toLowerCase();
+  if (pathLower.endsWith('.flac')) return 'audio/flac';
+  if (pathLower.endsWith('.m4a') || pathLower.endsWith('.mp4')) return 'audio/mp4';
+  if (pathLower.endsWith('.ogg') || pathLower.endsWith('.oga')) return 'audio/ogg';
+  if (pathLower.endsWith('.opus')) return 'audio/opus';
+  if (pathLower.endsWith('.wav')) return 'audio/wav';
+  if (pathLower.endsWith('.aac')) return 'audio/aac';
+  if (pathLower.endsWith('.webm')) return 'audio/webm';
+  if (pathLower.endsWith('.mp3')) return 'audio/mpeg';
+  return null;
+}
+
+async function openExternalStream(rawUrl, method, rangeHeader, maxRedirects = 5) {
+  let currentUrl = await validateExternalUrl(rawUrl);
+  for (let i = 0; i <= maxRedirects; i++) {
+    const mod = currentUrl.protocol === 'https:' ? https : http;
+    const headers = {
+      'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) YMDesktop/${APP_VERSION}`,
+      Accept: '*/*',
+    };
+    if (rangeHeader) headers['Range'] = rangeHeader;
+
+    const upstreamRes = await new Promise((resolve, reject) => {
+      const req = mod.request(
+        currentUrl,
+        {
+          method: method === 'HEAD' ? 'HEAD' : 'GET',
+          family: 4,
+          headers,
+          timeout: 25000,
+        },
+        resolve
+      );
+      req.on('error', reject);
+      req.on('timeout', () => {
+        req.destroy(new Error('External audio stream timeout'));
+      });
+      req.end();
+    });
+
+    if ([301, 302, 303, 307, 308].includes(upstreamRes.statusCode) && upstreamRes.headers.location) {
+      upstreamRes.resume();
+      if (i >= maxRedirects) {
+        throw Object.assign(new Error('Too many redirects'), { status: 502 });
+      }
+      const nextHref = new URL(upstreamRes.headers.location, currentUrl).href;
+      currentUrl = await validateExternalUrl(nextHref);
+      continue;
+    }
+
+    return { upstreamRes, finalUrl: currentUrl.href };
+  }
+  throw Object.assign(new Error('Too many redirects'), { status: 502 });
+}
+
+// ==================== PLAY-AUDIO & YANDEX HISTORY HELPERS ====================
+
+function readRequestBody(req, maxBytes = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error('Request body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function postFormIPv4(url, formParams, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const bodyStr = new URLSearchParams(formParams).toString();
+    const bodyBuf = Buffer.from(bodyStr, 'utf8');
+    const req = https.request(
+      parsed,
+      {
+        method: 'POST',
+        family: 4,
+        headers: {
+          'User-Agent': CLIENT_VERSION,
+          'X-Yandex-Music-Client': CLIENT_VERSION,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': bodyBuf.length,
+          Accept: 'application/json',
+          ...extraHeaders,
+        },
+        timeout: 15000,
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => (raw += c));
+        res.on('end', () => {
+          let data = null;
+          try {
+            data = JSON.parse(raw);
+          } catch {}
+          resolve({ status: res.statusCode || 200, data, raw });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error('POST timeout to ' + url));
+    });
+    req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function resolveUidForToken(token) {
+  const cached = tokenUidCache.get(token);
+  if (cached && Date.now() < cached.expiresAt) return cached.uid;
+  const resp = await getJsonIPv4('https://api.music.yandex.net/account/status', {
+    Authorization: `OAuth ${token}`,
+  });
+  const uid = resp.data?.result?.account?.uid;
+  if (uid != null) {
+    const uidStr = String(uid);
+    if (tokenUidCache.size > 200) tokenUidCache.clear();
+    tokenUidCache.set(token, { uid: uidStr, expiresAt: Date.now() + UID_CACHE_TTL_MS });
+    return uidStr;
+  }
+  return null;
+}
+
+function parseServerTrackDto(val) {
+  if (!val || typeof val !== 'object') return null;
+  const id = val.id != null ? String(val.id) : null;
+  if (!id) return null;
+  const artists = [];
+  const artist_ids = [];
+  if (Array.isArray(val.artists)) {
+    for (const a of val.artists) {
+      if (a?.name) {
+        artists.push(a.name);
+        artist_ids.push(a.id != null ? String(a.id) : '');
+      }
+    }
+  }
+  const alb = Array.isArray(val.albums) && val.albums.length > 0 ? val.albums[0] : null;
+  return {
+    id,
+    title: val.title || 'Без названия',
+    duration_ms: Number(val.durationMs) || 0,
+    cover_uri: val.coverUri || val.ogImage || undefined,
+    artists,
+    artist_ids,
+    album_title: alb?.title,
+    album_id: alb?.id != null ? String(alb.id) : undefined,
+    available: val.available !== false,
+  };
+}
+
+function parseHistoryTimestampMs(raw) {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(`${trimmed}T12:00:00.000Z`);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function collectHistoryEntries(node, inheritedDate, resolved, pendingIds) {
+  if (!node || typeof node !== 'object') return;
+  const localDate =
+    (typeof node.timestamp === 'string' && node.timestamp) ||
+    (typeof node.playedAt === 'string' && node.playedAt) ||
+    (typeof node.date === 'string' && node.date) ||
+    inheritedDate;
+
+  if (node.fullModel && typeof node.fullModel === 'object' && (node.fullModel.artists || node.fullModel.durationMs != null)) {
+    const dto = parseServerTrackDto(node.fullModel);
+    if (dto) {
+      resolved.push({
+        track: dto,
+        played_at: localDate || undefined,
+        timestamp_ms: parseHistoryTimestampMs(localDate),
+      });
+      return;
+    }
+  }
+
+  if (node.track && typeof node.track === 'object') {
+    const dto = parseServerTrackDto(node.track);
+    if (dto) {
+      resolved.push({
+        track: dto,
+        played_at: localDate || undefined,
+        timestamp_ms: parseHistoryTimestampMs(localDate),
+      });
+      return;
+    }
+  }
+
+  if (node.itemId && typeof node.itemId === 'object' && node.itemId.trackId != null) {
+    const tid = String(node.itemId.trackId);
+    if (tid) {
+      pendingIds.push({ id: tid, playedAt: localDate || undefined });
+      return;
+    }
+  }
+
+  if (node.id != null && node.title && Array.isArray(node.artists)) {
+    const dto = parseServerTrackDto(node);
+    if (dto) {
+      resolved.push({
+        track: dto,
+        played_at: localDate || undefined,
+        timestamp_ms: parseHistoryTimestampMs(localDate),
+      });
+      return;
+    }
+  }
+
+  for (const key of ['historyTabs', 'tabs', 'items', 'tracks', 'events', 'days']) {
+    if (Array.isArray(node[key])) {
+      for (const child of node[key]) {
+        collectHistoryEntries(child, localDate, resolved, pendingIds);
+      }
+    }
+  }
+  if (Array.isArray(node.data)) {
+    for (const child of node.data) {
+      collectHistoryEntries(child, localDate, resolved, pendingIds);
+    }
+  } else if (node.data && typeof node.data === 'object') {
+    collectHistoryEntries(node.data, localDate, resolved, pendingIds);
+  }
+  if (node.item && typeof node.item === 'object') {
+    collectHistoryEntries(node.item, localDate, resolved, pendingIds);
+  }
+}
+
+async function fetchYandexHistoryServer(token) {
+  const resolved = [];
+  const pendingIds = [];
+  const endpoints = [
+    'https://api.music.yandex.net/music-history?fullModelsCount=100',
+    'https://api.music.yandex.net/music-history/tabs',
+  ];
+
+  for (const url of endpoints) {
+    try {
+      const resp = await getJsonIPv4(url, { Authorization: `OAuth ${token}` });
+      if (resp.status >= 200 && resp.status < 300 && resp.data) {
+        const root = resp.data.result || resp.data;
+        collectHistoryEntries(root, null, resolved, pendingIds);
+        if (resolved.length > 0 || pendingIds.length > 0) break;
+      }
+    } catch {}
+  }
+
+  if (pendingIds.length > 0) {
+    const uniqueIds = [...new Set(pendingIds.map((p) => p.id))].slice(0, 100);
+    const chunks = [];
+    for (let i = 0; i < uniqueIds.length; i += 50) {
+      chunks.push(uniqueIds.slice(i, i + 50));
+    }
+    const batchResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        try {
+          const r = await postFormIPv4(
+            'https://api.music.yandex.net/tracks',
+            { 'track-ids': chunk.join(',') },
+            { Authorization: `OAuth ${token}` }
+          );
+          return Array.isArray(r.data?.result) ? r.data.result : [];
+        } catch {
+          return [];
+        }
+      })
+    );
+    const trackMap = new Map();
+    for (const arr of batchResults) {
+      for (const rawTrack of arr) {
+        const dto = parseServerTrackDto(rawTrack);
+        if (dto) trackMap.set(dto.id, dto);
+      }
+    }
+    for (const item of pendingIds.slice(0, 200)) {
+      const dto = trackMap.get(item.id);
+      if (dto) {
+        resolved.push({
+          track: dto,
+          played_at: item.playedAt,
+          timestamp_ms: parseHistoryTimestampMs(item.playedAt),
+        });
+      }
+    }
+  }
+
+  return resolved;
 }
 
 function mimeFromCodecAndUrl(codec, url) {
@@ -654,7 +1121,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
-      const resolved = await resolveTrackStream(trackId, token, quality, codecs);
+      const tokenHint = token.slice(-8);
+      const cacheKey = `${trackId}:${quality}:${codecs}:${tokenHint}`;
+      const wasCached = Boolean(getCachedStream(cacheKey));
+      let resolved = await resolveTrackStream(trackId, token, quality, codecs);
 
       // Forward Range request from browser audio player
       const forwardHeaders = {};
@@ -663,7 +1133,15 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Stream audio directly from storage node, following redirects
-      const audioRes = await streamWithRedirect(resolved.directUrl, forwardHeaders);
+      let audioRes = await streamWithRedirect(resolved.directUrl, forwardHeaders);
+
+      // If a cached signed URL expired early (401/403/404/410), evict cache and re-resolve once
+      if (wasCached && [401, 403, 404, 410].includes(audioRes.statusCode)) {
+        audioRes.resume();
+        invalidateCachedStream(cacheKey);
+        resolved = await resolveTrackStream(trackId, token, quality, codecs);
+        audioRes = await streamWithRedirect(resolved.directUrl, forwardHeaders);
+      }
 
       const responseHeaders = {
         'Content-Type': resolved.mime || mimeFromCodecAndUrl(resolved.codec, resolved.directUrl),
@@ -697,6 +1175,204 @@ const server = http.createServer(async (req, res) => {
       if (!res.headersSent) {
         res.writeHead(err.status || 500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         res.end(JSON.stringify({ error: err.message || String(err), details: err.details }));
+      }
+      return;
+    }
+  }
+
+  // 3b. Official Yandex Listening History Sync (POST /api/play-audio)
+  if (pathname === '/api/play-audio' && req.method === 'POST') {
+    try {
+      const rawBody = await readRequestBody(req);
+      let payload = {};
+      if (rawBody.trim()) {
+        try {
+          payload = JSON.parse(rawBody);
+        } catch {
+          const sp = new URLSearchParams(rawBody);
+          payload = Object.fromEntries(sp.entries());
+        }
+      }
+
+      const token =
+        req.headers.authorization?.replace(/^OAuth\s+/i, '').trim() ||
+        reqUrl.searchParams.get('token') ||
+        payload.token ||
+        '';
+      if (!token) {
+        res.writeHead(401, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: 'Missing OAuth token' }));
+        return;
+      }
+
+      const trackId = String(payload.trackId ?? payload['track-id'] ?? '').trim();
+      if (!trackId) {
+        res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: 'Missing trackId' }));
+        return;
+      }
+
+      const uid = payload.uid ? String(payload.uid) : await resolveUidForToken(token);
+      if (!uid) {
+        res.writeHead(401, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: 'Unable to resolve uid' }));
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const radioSessionId = String(payload.radioSessionId ?? payload['radio-session-id'] ?? '').trim();
+      const defaultFrom = radioSessionId
+        ? 'mobile-home-rup_main-radio-default'
+        : 'desktop_win-home-playlist_of_the_day-playlist-default';
+
+      const formFields = {
+        'track-id': trackId,
+        from: String(payload.from || defaultFrom),
+        'from-cache': payload.fromCache === true || payload['from-cache'] === 'true' ? 'true' : 'false',
+        'play-id': String(payload.playId ?? payload['play-id'] ?? crypto.randomUUID()),
+        uid,
+        timestamp: String(payload.timestamp || nowIso),
+        'client-now': String(payload.clientNow ?? payload['client-now'] ?? nowIso),
+        'track-length-seconds': String(
+          Number(payload.trackLengthSeconds ?? payload['track-length-seconds'] ?? 0).toFixed(1)
+        ),
+        'total-played-seconds': String(
+          Number(payload.totalPlayedSeconds ?? payload['total-played-seconds'] ?? 0).toFixed(1)
+        ),
+        'end-position-seconds': String(
+          Number(payload.endPositionSeconds ?? payload['end-position-seconds'] ?? 0).toFixed(1)
+        ),
+      };
+
+      const albumId = String(payload.albumId ?? payload['album-id'] ?? '').trim();
+      if (albumId) formFields['album-id'] = albumId;
+      const playlistId = String(payload.playlistId ?? payload['playlist-id'] ?? '').trim();
+      if (playlistId) formFields['playlist-id'] = playlistId;
+      if (radioSessionId) formFields['radio-session-id'] = radioSessionId;
+
+      const ymResp = await postFormIPv4('https://api.music.yandex.net/play-audio', formFields, {
+        Authorization: `OAuth ${token}`,
+      });
+
+      res.writeHead(ymResp.status >= 200 && ymResp.status < 300 ? 200 : ymResp.status, {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify({ ok: ymResp.status >= 200 && ymResp.status < 300, status: ymResp.status }));
+    } catch (err) {
+      res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message || String(err) }));
+    }
+    return;
+  }
+
+  // 3c. Yandex Server Listening History (GET /api/yandex-history)
+  if (pathname === '/api/yandex-history' && req.method === 'GET') {
+    const token =
+      req.headers.authorization?.replace(/^OAuth\s+/i, '').trim() ||
+      reqUrl.searchParams.get('token') ||
+      '';
+    if (!token) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end('[]');
+      return;
+    }
+
+    try {
+      const items = await fetchYandexHistoryServer(token);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'private, max-age=60',
+      });
+      res.end(JSON.stringify(items));
+    } catch {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end('[]');
+    }
+    return;
+  }
+
+  // 3d. Safe Range-Capable External Audio Stream Proxy (GET/HEAD /api/external-stream?url=...)
+  if (pathname === '/api/external-stream' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const targetUrl = reqUrl.searchParams.get('url');
+    if (!targetUrl) {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ error: 'Missing url parameter' }));
+      return;
+    }
+
+    try {
+      const { upstreamRes, finalUrl } = await openExternalStream(targetUrl, req.method, req.headers.range);
+      const inferredMime = inferExternalAudioMimeFromMeta(finalUrl, upstreamRes.headers['content-type']);
+
+      const buildHeaders = (mime) => {
+        const h = {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': 'Range',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+        };
+        if (upstreamRes.headers['content-range']) h['Content-Range'] = upstreamRes.headers['content-range'];
+        if (upstreamRes.headers['content-length']) h['Content-Length'] = upstreamRes.headers['content-length'];
+        if (upstreamRes.headers['etag']) h['ETag'] = upstreamRes.headers['etag'];
+        if (upstreamRes.headers['last-modified']) h['Last-Modified'] = upstreamRes.headers['last-modified'];
+        return h;
+      };
+
+      res.on('close', () => {
+        if (!res.writableEnded && !upstreamRes.destroyed) upstreamRes.destroy();
+      });
+      upstreamRes.on('error', (streamErr) => {
+        console.error('[External Stream Upstream Error]:', streamErr.message);
+        if (!res.writableEnded) res.end();
+      });
+
+      if (req.method === 'HEAD') {
+        upstreamRes.resume();
+        res.writeHead(upstreamRes.statusCode || 200, buildHeaders(inferredMime || 'audio/mpeg'));
+        res.end();
+        return;
+      }
+
+      if (inferredMime) {
+        res.writeHead(upstreamRes.statusCode || 200, buildHeaders(inferredMime));
+        upstreamRes.pipe(res);
+        return;
+      }
+
+      // Sniff magic bytes on first chunk when upstream returns application/octet-stream (e.g. raw.githubusercontent.com)
+      let headersSent = false;
+      const onFirstData = (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buf.length === 0) return;
+        upstreamRes.pause();
+        upstreamRes.removeListener('data', onFirstData);
+        upstreamRes.removeListener('end', onEmptyEnd);
+        const mime = sniffAudioMime(buf) || 'audio/mpeg';
+        headersSent = true;
+        res.writeHead(upstreamRes.statusCode || 200, buildHeaders(mime));
+        res.write(buf);
+        upstreamRes.pipe(res);
+      };
+      const onEmptyEnd = () => {
+        if (!headersSent && !res.headersSent) {
+          res.writeHead(upstreamRes.statusCode || 200, buildHeaders('audio/mpeg'));
+          res.end();
+        }
+      };
+      upstreamRes.on('data', onFirstData);
+      upstreamRes.once('end', onEmptyEnd);
+      return;
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(err.status || 502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: err.message || String(err) }));
       }
       return;
     }

@@ -1,4 +1,4 @@
-import { useState, memo, useRef, useCallback, useEffect } from 'react';
+import { useState, memo, useRef, useCallback, useEffect, useMemo } from 'react';
 import {
   Play,
   Heart,
@@ -14,6 +14,7 @@ import {
 import * as api from '../api';
 import { usePlayerStore } from '../store/playerStore';
 import { useNavigationStore } from '../store/navigationStore';
+import { useCensorStore } from '../store/censorStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ArtistLinks } from './ArtistLinks';
 import type { TrackItem } from '../types';
@@ -60,6 +61,22 @@ export const TrackItemRow = memo(function TrackItemRow({
 
   const openAlbum = useNavigationStore((s) => s.openAlbum);
   const openArtist = useNavigationStore((s) => s.openArtist);
+
+  const censorEnabled = useCensorStore((s) => s.enabled);
+  const censorDbLoaded = useCensorStore((s) => s.dbLoaded);
+  const censorBypassed = useCensorStore((s) => Boolean(s.bypassTrackIds[track.id]));
+  const resolveTrackOverride = useCensorStore((s) => s.resolveTrackOverride);
+
+  const censorInfo = useMemo(() => {
+    if (!censorEnabled || !censorDbLoaded || censorBypassed) return null;
+    const res = resolveTrackOverride(track);
+    if (!res.active || !res.entry) return null;
+    const tooltip =
+      res.entry.reason === 'restored'
+        ? 'Восстановлен удалённый трек (FckCensor)'
+        : 'Убраны запикивания (FckCensor)';
+    return { reason: res.entry.reason, tooltip };
+  }, [censorEnabled, censorDbLoaded, censorBypassed, resolveTrackOverride, track]);
 
   const showFlash = useCallback((msg: string) => {
     setFlashMessage(msg);
@@ -465,11 +482,20 @@ export const TrackItemRow = memo(function TrackItemRow({
             {/* Title & Artist */}
             <div className="flex-1 min-w-0">
               <div
-                className={`text-[14px] leading-tight truncate ${
+                className={`text-[14px] leading-tight flex items-center min-w-0 ${
                   isCurrent ? 'font-bold text-accent' : 'font-medium text-dark-on-surface'
                 }`}
               >
-                {track.title}
+                <span className="truncate">{track.title}</span>
+                {censorInfo && (
+                  <span
+                    title={censorInfo.tooltip}
+                    aria-label={censorInfo.tooltip}
+                    className="ml-0.5 text-accent font-bold shrink-0"
+                  >
+                    *
+                  </span>
+                )}
               </div>
               <div className="text-[12px] text-dark-on-surface-variant truncate mt-0.5">
                 {track.artists.join(', ') || 'Исполнитель'}
@@ -596,11 +622,20 @@ export const TrackItemRow = memo(function TrackItemRow({
       <div className="min-w-0 pr-2">
         <div
           onClick={handlePlayClick}
-          className={`text-[13.5px] truncate cursor-pointer ${
+          className={`text-[13.5px] flex items-center min-w-0 cursor-pointer ${
             isCurrent ? 'font-bold text-accent' : 'font-medium text-dark-on-surface'
           }`}
         >
-          {track.title}
+          <span className="truncate">{track.title}</span>
+          {censorInfo && (
+            <span
+              title={censorInfo.tooltip}
+              aria-label={censorInfo.tooltip}
+              className="ml-0.5 text-accent font-bold shrink-0"
+            >
+              *
+            </span>
+          )}
         </div>
         <div className="text-[12px] text-dark-on-surface-variant truncate mt-0.5">
           <ArtistLinks artists={track.artists} artistIds={track.artist_ids} />

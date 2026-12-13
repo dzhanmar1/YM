@@ -32,6 +32,7 @@ import { usePlayerStore } from '../store/playerStore';
 import { useLyricsStore } from '../store/lyricsStore';
 import { useEqualizerStore } from '../store/equalizerStore';
 import { useNavigationStore } from '../store/navigationStore';
+import { useCensorStore } from '../store/censorStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import * as api from '../api';
 import { AmbientBackgroundVisualizer } from './AmbientBackgroundVisualizer';
@@ -73,6 +74,7 @@ function ImmersiveNowPlayingContent() {
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
   const likedIds = usePlayerStore((s) => s.likedIds);
+  const currentTrackCensor = usePlayerStore((s) => s.currentTrackCensor);
 
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const playNext = usePlayerStore((s) => s.playNext);
@@ -84,6 +86,19 @@ function ImmersiveNowPlayingContent() {
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const toggleCurrentTrackCensor = usePlayerStore((s) => s.toggleCurrentTrackCensor);
+
+  const censorEnabled = useCensorStore((s) => s.enabled);
+  const censorDbLoaded = useCensorStore((s) => s.dbLoaded);
+  const censorBypassTrackIds = useCensorStore((s) => s.bypassTrackIds);
+  const resolveTrackOverride = useCensorStore((s) => s.resolveTrackOverride);
+
+  const censorActive = Boolean(currentTrackCensor?.active);
+  const censorHasReplacement = Boolean(currentTrackCensor?.hasReplacement);
+  const censorTooltip =
+    currentTrackCensor?.reason === 'restored'
+      ? 'Восстановлен удалённый трек (FckCensor)'
+      : 'Убраны запикивания (FckCensor)';
 
   const lyrics = useLyricsStore((s) => s.lyrics);
   const lyricsLoading = useLyricsStore((s) => s.isLoading);
@@ -646,8 +661,17 @@ function ImmersiveNowPlayingContent() {
               {/* Track Title & Clickable Artist + Heart */}
               <div className="flex items-center justify-between gap-gutter-md">
                 <div className="flex flex-col gap-gutter-xs min-w-0">
-                  <h1 className="font-display text-headline-lg text-white truncate">
-                    {currentTrack?.title || 'Нет трека'}
+                  <h1 className="font-display text-headline-lg text-white flex items-center min-w-0">
+                    <span className="truncate">{currentTrack?.title || 'Нет трека'}</span>
+                    {censorActive && (
+                      <span
+                        title={censorTooltip}
+                        aria-label={censorTooltip}
+                        className="ml-1 text-accent font-extrabold shrink-0"
+                      >
+                        *
+                      </span>
+                    )}
                   </h1>
                   <div className="font-body text-title-md text-white/70 truncate">
                     {currentTrack ? (
@@ -660,6 +684,30 @@ function ImmersiveNowPlayingContent() {
                       '—'
                     )}
                   </div>
+                  {censorHasReplacement && (
+                    <div className="mt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          toggleCurrentTrackCensor();
+                        }}
+                        aria-pressed={censorActive}
+                        title={
+                          censorActive
+                            ? `${censorTooltip}. Переключить на оригинал Яндекса`
+                            : 'Включить версию без цензуры (FckCensor)'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold spring-press ${
+                          censorActive
+                            ? 'bg-accent/18 border-accent/45 text-accent'
+                            : 'bg-white/[0.07] border-white/[0.14] text-white/80'
+                        }`}
+                      >
+                        <span>{censorActive ? 'Без цензуры *' : 'Оригинал Яндекса'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {currentTrack && (
@@ -896,6 +944,28 @@ function ImmersiveNowPlayingContent() {
               >
                 {qualityBadgeLabel}
               </span>
+              {censorHasReplacement && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    toggleCurrentTrackCensor();
+                  }}
+                  aria-pressed={censorActive}
+                  title={
+                    censorActive
+                      ? `${censorTooltip}. Нажмите, чтобы переключить на оригинал Яндекса`
+                      : 'Играет оригинал Яндекса. Нажмите, чтобы включить версию без цензуры (FckCensor)'
+                  }
+                  className={`glass-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all spring-press cursor-pointer border ${
+                    censorActive
+                      ? 'text-accent bg-accent/15 border-accent/45 hover:bg-accent/25'
+                      : 'text-white/80 bg-white/[0.06] border-white/[0.14] hover:text-white'
+                  }`}
+                >
+                  <span>{censorActive ? 'Без цензуры *' : 'Оригинал Яндекса'}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -980,10 +1050,25 @@ function ImmersiveNowPlayingContent() {
               <div className="w-full max-w-[390px] xl:max-w-[460px] flex items-center justify-between gap-3 mb-4">
                 <div className="min-w-0 flex-1">
                   <div
-                    className="font-display text-xl xl:text-[25px] font-extrabold text-white truncate tracking-tight leading-snug"
-                    title={currentTrack?.title}
+                    className="font-display text-xl xl:text-[25px] font-extrabold text-white flex items-center min-w-0 tracking-tight leading-snug"
+                    title={
+                      currentTrack
+                        ? censorActive
+                          ? `${currentTrack.title} * — ${censorTooltip}`
+                          : currentTrack.title
+                        : undefined
+                    }
                   >
-                    {currentTrack?.title || 'Музыка не воспроизводится'}
+                    <span className="truncate">{currentTrack?.title || 'Музыка не воспроизводится'}</span>
+                    {censorActive && (
+                      <span
+                        title={censorTooltip}
+                        aria-label={censorTooltip}
+                        className="ml-1 text-accent font-extrabold shrink-0"
+                      >
+                        *
+                      </span>
+                    )}
                   </div>
                   <div className="text-sm text-white/70 truncate mt-1 flex items-center gap-1.5">
                     {currentTrack ? (
@@ -1374,7 +1459,18 @@ function ImmersiveNowPlayingContent() {
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-white truncate">{currentTrack.title}</div>
+                            <div className="text-sm font-bold text-white flex items-center min-w-0">
+                              <span className="truncate">{currentTrack.title}</span>
+                              {censorActive && (
+                                <span
+                                  title={censorTooltip}
+                                  aria-label={censorTooltip}
+                                  className="ml-0.5 text-accent font-extrabold shrink-0"
+                                >
+                                  *
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs text-white/70 truncate">{currentTrack.artists.join(', ')}</div>
                           </div>
                         </div>
@@ -1401,6 +1497,15 @@ function ImmersiveNowPlayingContent() {
                     <div className="space-y-1">
                       {queue.map((t, idx) => {
                         const isCur = idx === queueIndex;
+                        const rowCensor =
+                          censorEnabled && censorDbLoaded && !censorBypassTrackIds[t.id]
+                            ? resolveTrackOverride(t)
+                            : null;
+                        const rowCensorActive = Boolean(rowCensor?.active && rowCensor.entry);
+                        const rowCensorTip =
+                          rowCensor?.entry?.reason === 'restored'
+                            ? 'Восстановлен удалённый трек (FckCensor)'
+                            : 'Убраны запикивания (FckCensor)';
                         return (
                           <button
                             key={`${t.id}-${idx}`}
@@ -1429,8 +1534,17 @@ function ImmersiveNowPlayingContent() {
                                 </div>
                               </div>
                               <div className="min-w-0">
-                                <div className={`text-[13px] font-semibold truncate ${isCur ? 'text-accent' : 'text-white'}`}>
-                                  {t.title}
+                                <div className={`text-[13px] font-semibold flex items-center min-w-0 ${isCur ? 'text-accent' : 'text-white'}`}>
+                                  <span className="truncate">{t.title}</span>
+                                  {rowCensorActive && (
+                                    <span
+                                      title={rowCensorTip}
+                                      aria-label={rowCensorTip}
+                                      className="ml-0.5 text-accent font-bold shrink-0"
+                                    >
+                                      *
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[11px] text-white/55 truncate">{t.artists.join(', ')}</div>
                               </div>

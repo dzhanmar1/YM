@@ -1,10 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Search as SearchIcon, X, Loader2, Disc, User, Clock, Trash2, Play } from 'lucide-react';
 import * as api from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useNavigationStore } from '../store/navigationStore';
 import { usePlayerStore } from '../store/playerStore';
 import { TrackItemRow } from '../components/TrackItemRow';
+import { SearchResultsSkeleton } from '../components/Skeletons';
+import { cachedFetch, getCached } from '../utils/pageCache';
 import type { SearchResults } from '../types';
 import { formatCoverUrl } from '../types';
 import { triggerHaptic } from '../utils/haptics';
@@ -30,9 +32,10 @@ function persistRecentSearches(list: string[]) {
 interface SearchPageProps {
   query?: string;
   onQueryChange?: (q: string) => void;
+  isActive?: boolean;
 }
 
-export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps) {
+export function SearchPage({ query: propQuery, onQueryChange, isActive = true }: SearchPageProps) {
   const isMobile = useIsMobile();
   const [internalQuery, setInternalQuery] = useState('');
   const query = propQuery !== undefined ? propQuery : internalQuery;
@@ -49,6 +52,8 @@ export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps)
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'tracks' | 'artists' | 'albums'>('all');
   const [recentSearches, setRecentSearches] = useState<string[]>(loadRecentSearches);
+
+  const requestIdRef = useRef(0);
 
   const openArtist = useNavigationStore((s) => s.openArtist);
   const openAlbum = useNavigationStore((s) => s.openAlbum);
@@ -70,16 +75,35 @@ export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps)
     async (searchTerm: string) => {
       const trimmed = searchTerm.trim();
       if (!trimmed) return;
-      setLoading(true);
+      const reqId = ++requestIdRef.current;
+      const cacheKey = `search:results:${trimmed.toLowerCase()}`;
+      const cached = getCached<SearchResults>(cacheKey);
+
       setSuggestions([]);
       saveSearchTerm(trimmed);
+
+      if (cached) {
+        setResults(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+
       try {
-        const res = await api.searchMusic(trimmed);
-        setResults(res);
+        const res = await cachedFetch<SearchResults>(cacheKey, () => api.searchMusic(trimmed), {
+          onRevalidate: (fresh) => {
+            if (requestIdRef.current === reqId) setResults(fresh);
+          },
+        });
+        if (requestIdRef.current === reqId) {
+          setResults(res);
+        }
       } catch (e) {
         console.error('Search failed:', e);
       } finally {
-        setLoading(false);
+        if (requestIdRef.current === reqId) {
+          setLoading(false);
+        }
       }
     },
     [saveSearchTerm]
@@ -96,40 +120,67 @@ export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps)
   }, [searchQueryRequest, setQuery, executeSearch, consumeSearchQueryRequest]);
 
   useEffect(() => {
+    if (!isActive) return;
     const trimmed = query.trim();
     if (!trimmed) {
+      requestIdRef.current += 1;
       setSuggestions([]);
       setResults(null);
+      setLoading(false);
       return;
     }
 
+    const cacheKey = `search:results:${trimmed.toLowerCase()}`;
+    const cachedImmediate = getCached<SearchResults>(cacheKey);
+    if (cachedImmediate) {
+      setResults(cachedImmediate);
+      setLoading(false);
+    }
+
+    let cancelled = false;
     const sugTimer = setTimeout(async () => {
       try {
-        const sugs = await api.getSuggestions(trimmed);
-        setSuggestions(sugs.slice(0, 5));
+        const sugKey = `search:suggest:${trimmed.toLowerCase()}`;
+        const sugs = await cachedFetch<string[]>(sugKey, () => api.getSuggestions(trimmed), {
+          ttlMs: 5 * 60 * 1000,
+          staleMs: 15 * 60 * 1000,
+        });
+        if (!cancelled) setSuggestions((sugs || []).slice(0, 5));
       } catch {}
-    }, 200);
+    }, 180);
 
     const searchTimer = setTimeout(async () => {
       if (trimmed.length >= 2) {
-        setLoading(true);
+        const reqId = ++requestIdRef.current;
+        if (!cachedImmediate) {
+          setLoading(true);
+        }
         try {
-          const res = await api.searchMusic(trimmed);
-          setResults(res);
-          saveSearchTerm(trimmed);
+          const res = await cachedFetch<SearchResults>(cacheKey, () => api.searchMusic(trimmed), {
+            onRevalidate: (fresh) => {
+              if (!cancelled && requestIdRef.current === reqId) setResults(fresh);
+            },
+          });
+          if (!cancelled && requestIdRef.current === reqId) {
+            setResults(res);
+            saveSearchTerm(trimmed);
+          }
         } catch (e) {
           console.error('Search failed:', e);
         } finally {
-          setLoading(false);
+          if (!cancelled && requestIdRef.current === reqId) {
+            setLoading(false);
+          }
         }
       }
-    }, 450);
+    }, cachedImmediate ? 120 : 380);
 
     return () => {
+      cancelled = true;
       clearTimeout(sugTimer);
       clearTimeout(searchTimer);
     };
-  }, [query, saveSearchTerm]);
+  }, [query, isActive, saveSearchTerm]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -307,16 +358,11 @@ export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps)
           </div>
         )}
 
-        {/* Loading state */}
-        {loading && (
-          <div className="flex flex-col items-center justify-center h-48 gap-3 text-muted">
-            <Loader2 size={24} className="animate-spin text-accent" />
-            <span className="text-xs font-mono">Поиск музыки...</span>
-          </div>
-        )}
+        {/* Loading state (Native Dark-Glass Shimmer Skeleton) */}
+        {loading && !results && <SearchResultsSkeleton />}
 
         {/* Search results view */}
-        {!loading && results && (
+        {results && (
           <div className="space-y-8">
             {/* Sub-tabs filter */}
             <div className="flex flex-wrap gap-2">
@@ -327,7 +373,7 @@ export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps)
                   artists: `Артисты (${results.artists.length})`,
                   albums: `Альбомы (${results.albums.length})`,
                 };
-                const isActive = activeTab === tab;
+                const isSelected = activeTab === tab;
                 return (
                   <button
                     key={tab}
@@ -337,7 +383,7 @@ export function SearchPage({ query: propQuery, onQueryChange }: SearchPageProps)
                       setActiveTab(tab);
                     }}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border spring-press cursor-pointer ${
-                      isActive
+                      isSelected
                         ? 'bg-accent border-accent text-white shadow-sm'
                         : 'bg-white/[0.04] border-white/[0.08] text-muted hover:text-white'
                     }`}

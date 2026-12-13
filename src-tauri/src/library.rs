@@ -1,21 +1,44 @@
 use anyhow::{anyhow, Result};
+use chrono::{DateTime, NaiveDate, Utc};
+use futures_util::future::join_all;
+use parking_lot::RwLock;
+use std::collections::{HashMap, HashSet};
 
 use crate::auth::{get_client, get_token};
 use crate::http::get_http_client;
 use crate::models::{
     AlbumDetailsDto, AlbumDto, ArtistDetailsDto, ArtistDto, ArtistRatingsDto, ChartTrackDto,
-    LandingDataDto, LikedTrackRefDto, PersonalPlaylistDto, PlaylistDto, SearchResultsDto,
-    TrackItemDto,
+    LandingDataDto, LikedTrackRefDto, PersonalPlaylistDto, PlayAudioParamsDto, PlaylistDto,
+    SearchResultsDto, TrackItemDto, YandexHistoryItemDto,
 };
 use crate::rotor::parse_track_dto;
 
+const YM_CLIENT_HEADER: &str = "YandexMusicAndroid/24023621";
+
+static CACHED_UID: RwLock<Option<(String, u64)>> = RwLock::new(None);
+
 pub async fn get_current_uid() -> Result<u64> {
+    let token_key = get_token().unwrap_or_default();
+    if !token_key.is_empty() {
+        let guard = CACHED_UID.read();
+        if let Some((ref cached_tok, uid)) = *guard {
+            if cached_tok == &token_key {
+                return Ok(uid);
+            }
+        }
+    }
+
     let client = get_client()?;
     let status = client.get_account_status().await.map_err(|e| anyhow!("{}", e))?;
-    status
+    let uid = status
         .account
         .uid
-        .ok_or_else(|| anyhow!("UID отсутствует"))
+        .ok_or_else(|| anyhow!("UID отсутствует"))?;
+
+    if !token_key.is_empty() {
+        *CACHED_UID.write() = Some((token_key, uid));
+    }
+    Ok(uid)
 }
 
 pub fn parse_artist_dto(val: &serde_json::Value) -> Option<ArtistDto> {
@@ -145,42 +168,57 @@ pub async fn get_liked_tracks() -> Result<Vec<TrackItemDto>> {
 }
 
 pub async fn get_tracks_by_ids(ids: &[String]) -> Result<Vec<TrackItemDto>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
     let client = get_http_client();
 
-    let mut result_tracks = Vec::new();
-
-    for chunk in ids.chunks(50) {
+    let chunk_futs = ids.chunks(50).map(|chunk| {
         let joined_ids = chunk.join(",");
-        let post_resp = client
-            .post("https://api.music.yandex.net/tracks")
-            .header("Authorization", format!("OAuth {}", token))
-            .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-            .form(&[("track-ids", &joined_ids)])
-            .send()
-            .await;
+        let tok = token.clone();
+        async move {
+            let mut chunk_tracks = Vec::new();
+            let post_resp = client
+                .post("https://api.music.yandex.net/tracks")
+                .header("Authorization", format!("OAuth {}", tok))
+                .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+                .form(&[("track-ids", &joined_ids)])
+                .send()
+                .await;
 
-        let resp = match post_resp {
-            Ok(r) if r.status().is_success() => r,
-            _ => {
-                let url = format!("https://api.music.yandex.net/tracks?track-ids={}", joined_ids);
-                client
-                    .get(&url)
-                    .header("Authorization", format!("OAuth {}", token))
-                    .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-                    .send()
-                    .await?
-            }
-        };
+            let resp = match post_resp {
+                Ok(r) if r.status().is_success() => Ok(r),
+                _ => {
+                    let url = format!("https://api.music.yandex.net/tracks?track-ids={}", joined_ids);
+                    client
+                        .get(&url)
+                        .header("Authorization", format!("OAuth {}", tok))
+                        .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+                        .send()
+                        .await
+                }
+            };
 
-        let json: serde_json::Value = resp.json().await?;
-        if let Some(arr) = json.get("result").and_then(|r| r.as_array()) {
-            for track_val in arr {
-                if let Some(dto) = parse_track_dto(track_val) {
-                    result_tracks.push(dto);
+            if let Ok(r) = resp {
+                if let Ok(json) = r.json::<serde_json::Value>().await {
+                    if let Some(arr) = json.get("result").and_then(|r| r.as_array()) {
+                        for track_val in arr {
+                            if let Some(dto) = parse_track_dto(track_val) {
+                                chunk_tracks.push(dto);
+                            }
+                        }
+                    }
                 }
             }
+            chunk_tracks
         }
+    });
+
+    let batches = join_all(chunk_futs).await;
+    let mut result_tracks = Vec::with_capacity(ids.len());
+    for batch in batches {
+        result_tracks.extend(batch);
     }
 
     Ok(result_tracks)
@@ -482,34 +520,94 @@ pub async fn get_artist_details(artist_id: &str) -> Result<ArtistDetailsDto> {
         }
     }
 
-    if popular_tracks.is_empty() {
-        let tracks_url = format!("https://api.music.yandex.net/artists/{}/tracks?page=0&page-size=20", artist_id);
-        if let Ok(tr_resp) = client
-            .get(&tracks_url)
-            .header("Authorization", format!("OAuth {}", token))
-            .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-            .send()
-            .await
-        {
-            if tr_resp.status().is_success() {
-                if let Ok(tr_json) = tr_resp.json::<serde_json::Value>().await {
-                    if let Some(arr) = tr_json.get("result").and_then(|r| r.get("tracks")).and_then(|v| v.as_array()) {
-                        for item in arr {
-                            if let Some(dto) = parse_track_dto(item) {
-                                popular_tracks.push(dto);
+    let mut albums: Vec<AlbumDto> = result
+        .get("albums")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(parse_album_dto).collect())
+        .unwrap_or_default();
+
+    // Parallel fallback fetch if /brief-info omitted popularTracks or albums
+    if popular_tracks.is_empty() || albums.is_empty() {
+        let need_tracks = popular_tracks.is_empty();
+        let need_albums = albums.is_empty();
+        let tracks_fut = async {
+            if !need_tracks {
+                return Vec::new();
+            }
+            let tracks_url = format!(
+                "https://api.music.yandex.net/artists/{}/tracks?page=0&page-size=20",
+                artist_id
+            );
+            let mut out = Vec::new();
+            if let Ok(tr_resp) = client
+                .get(&tracks_url)
+                .header("Authorization", format!("OAuth {}", token))
+                .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+                .send()
+                .await
+            {
+                if tr_resp.status().is_success() {
+                    if let Ok(tr_json) = tr_resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = tr_json
+                            .get("result")
+                            .and_then(|r| r.get("tracks"))
+                            .and_then(|v| v.as_array())
+                        {
+                            for item in arr {
+                                if let Some(dto) = parse_track_dto(item) {
+                                    out.push(dto);
+                                }
                             }
                         }
                     }
                 }
             }
+            out
+        };
+
+        let albums_fut = async {
+            if !need_albums {
+                return Vec::new();
+            }
+            let albums_url = format!(
+                "https://api.music.yandex.net/artists/{}/direct-albums?page=0&page-size=20",
+                artist_id
+            );
+            let mut out = Vec::new();
+            if let Ok(alb_resp) = client
+                .get(&albums_url)
+                .header("Authorization", format!("OAuth {}", token))
+                .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+                .send()
+                .await
+            {
+                if alb_resp.status().is_success() {
+                    if let Ok(alb_json) = alb_resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = alb_json
+                            .get("result")
+                            .and_then(|r| r.get("albums"))
+                            .and_then(|v| v.as_array())
+                        {
+                            for item in arr {
+                                if let Some(dto) = parse_album_dto(item) {
+                                    out.push(dto);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let (fb_tracks, fb_albums) = tokio::join!(tracks_fut, albums_fut);
+        if popular_tracks.is_empty() {
+            popular_tracks = fb_tracks;
+        }
+        if albums.is_empty() {
+            albums = fb_albums;
         }
     }
-
-    let albums = result
-        .get("albums")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(parse_album_dto).collect())
-        .unwrap_or_default();
 
     let also_albums = result
         .get("alsoAlbums")
@@ -645,123 +743,190 @@ pub async fn get_album_details(album_id: &str) -> Result<AlbumDetailsDto> {
 }
 
 pub async fn get_landing() -> Result<LandingDataDto> {
-    let uid = get_current_uid().await.unwrap_or(0);
     let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
     let client = get_http_client();
 
-    let mut personal_playlists = Vec::new();
-    let mut chart_tracks = Vec::new();
-    let mut new_releases = Vec::new();
+    let uid_fut = async { get_current_uid().await.unwrap_or(0) };
 
-    // 1. Fetch personal playlists from /feed
-    let feed_url = "https://api.music.yandex.net/feed";
-    if let Ok(resp) = client
-        .get(feed_url)
-        .header("Authorization", format!("OAuth {}", token))
-        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(gen_pls) = json.get("result").and_then(|r| r.get("generatedPlaylists")).and_then(|g| g.as_array()) {
-                    for item in gen_pls {
-                        let pl_type = item["type"].as_str().unwrap_or("");
-                        let p = item.get("data").unwrap_or(item);
-                        let kind = p["kind"].as_u64().unwrap_or(0);
-                        if kind == 0 {
-                            continue;
+    // 1. Personal playlists from /feed
+    let feed_fut = async {
+        let mut items = Vec::new();
+        if let Ok(resp) = client
+            .get("https://api.music.yandex.net/feed")
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(gen_pls) = json
+                        .get("result")
+                        .and_then(|r| r.get("generatedPlaylists"))
+                        .and_then(|g| g.as_array())
+                    {
+                        for item in gen_pls {
+                            let pl_type = item["type"].as_str().unwrap_or("");
+                            let p = item.get("data").unwrap_or(item);
+                            let kind = p["kind"].as_u64().unwrap_or(0);
+                            if kind == 0 {
+                                continue;
+                            }
+
+                            let default_title = match pl_type {
+                                "playlistOfTheDay" => "Плейлист дня",
+                                "recentTracks" => "Премьера",
+                                "neverHeard" => "Дежавю",
+                                "missedLikes" => "Тайник",
+                                _ => "Персональный микс",
+                            };
+                            let title = p["title"].as_str().unwrap_or(default_title).to_string();
+                            let description = p["description"].as_str().map(|s| s.to_string());
+                            let track_count = p["trackCount"].as_u64().unwrap_or(0) as u32;
+                            let cover_uri = p["cover"]["uri"]
+                                .as_str()
+                                .or_else(|| p["ogImage"].as_str())
+                                .map(|s| s.to_string());
+
+                            let owner_login = p["owner"]["login"]
+                                .as_str()
+                                .or_else(|| p["owner"]["name"].as_str())
+                                .map(|s| s.to_string())
+                                .or_else(|| p["owner"]["uid"].as_u64().map(|n| n.to_string()))
+                                .unwrap_or_default();
+
+                            let header = match pl_type {
+                                "playlistOfTheDay" => Some("ПЛЕЙЛИСТ ДНЯ".to_string()),
+                                "recentTracks" => Some("ПРЕМЬЕРА".to_string()),
+                                "neverHeard" => Some("ДЕЖАВЮ".to_string()),
+                                "missedLikes" => Some("ТАЙНИК".to_string()),
+                                _ => item["header"].as_str().map(|s| s.to_string()),
+                            };
+
+                            items.push(PersonalPlaylistDto {
+                                kind,
+                                owner_login,
+                                title,
+                                description,
+                                cover_uri,
+                                track_count,
+                                header,
+                            });
                         }
-
-                        let default_title = match pl_type {
-                            "playlistOfTheDay" => "Плейлист дня",
-                            "recentTracks" => "Премьера",
-                            "neverHeard" => "Дежавю",
-                            "missedLikes" => "Тайник",
-                            _ => "Персональный микс",
-                        };
-                        let title = p["title"].as_str().unwrap_or(default_title).to_string();
-                        let description = p["description"].as_str().map(|s| s.to_string());
-                        let track_count = p["trackCount"].as_u64().unwrap_or(0) as u32;
-                        let cover_uri = p["cover"]["uri"]
-                            .as_str()
-                            .or_else(|| p["ogImage"].as_str())
-                            .map(|s| s.to_string());
-
-                        let owner_login = p["owner"]["login"]
-                            .as_str()
-                            .or_else(|| p["owner"]["name"].as_str())
-                            .map(|s| s.to_string())
-                            .or_else(|| p["owner"]["uid"].as_u64().map(|n| n.to_string()))
-                            .unwrap_or_else(|| uid.to_string());
-
-                        let header = match pl_type {
-                            "playlistOfTheDay" => Some("ПЛЕЙЛИСТ ДНЯ".to_string()),
-                            "recentTracks" => Some("ПРЕМЬЕРА".to_string()),
-                            "neverHeard" => Some("ДЕЖАВЮ".to_string()),
-                            "missedLikes" => Some("ТАЙНИК".to_string()),
-                            _ => item["header"].as_str().map(|s| s.to_string()),
-                        };
-
-                        personal_playlists.push(PersonalPlaylistDto {
-                            kind,
-                            owner_login,
-                            title,
-                            description,
-                            cover_uri,
-                            track_count,
-                            header,
-                        });
                     }
                 }
             }
         }
-    }
+        items
+    };
 
-    // 1b. Supplement with /landing3?blocks=personalplaylists (includes seasonal / Year Recap playlists)
-    let landing_ppl_url = "https://api.music.yandex.net/landing3?blocks=personalplaylists";
-    if let Ok(resp) = client
-        .get(landing_ppl_url)
-        .header("Authorization", format!("OAuth {}", token))
-        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(blocks) = json.get("result").and_then(|r| r.get("blocks")).and_then(|b| b.as_array()) {
-                    for block in blocks {
-                        if let Some(entities) = block.get("entities").and_then(|e| e.as_array()) {
-                            for entity in entities {
-                                let d = entity.get("data").unwrap_or(entity);
-                                let p = d.get("data").unwrap_or(d);
-                                let kind = p["kind"].as_u64().unwrap_or(0);
-                                if kind == 0 || personal_playlists.iter().any(|existing| existing.kind == kind) {
-                                    continue;
+    // 1b. Supplement with /landing3?blocks=personalplaylists
+    let landing_ppl_fut = async {
+        let mut items = Vec::new();
+        if let Ok(resp) = client
+            .get("https://api.music.yandex.net/landing3?blocks=personalplaylists")
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(blocks) = json
+                        .get("result")
+                        .and_then(|r| r.get("blocks"))
+                        .and_then(|b| b.as_array())
+                    {
+                        for block in blocks {
+                            if let Some(entities) = block.get("entities").and_then(|e| e.as_array()) {
+                                for entity in entities {
+                                    let d = entity.get("data").unwrap_or(entity);
+                                    let p = d.get("data").unwrap_or(d);
+                                    let kind = p["kind"].as_u64().unwrap_or(0);
+                                    if kind == 0 {
+                                        continue;
+                                    }
+                                    let title = p["title"]
+                                        .as_str()
+                                        .unwrap_or("Персональный микс")
+                                        .to_string();
+                                    let description = p["description"].as_str().map(|s| s.to_string());
+                                    let track_count = p["trackCount"].as_u64().unwrap_or(0) as u32;
+                                    let cover_uri = p["cover"]["uri"]
+                                        .as_str()
+                                        .or_else(|| p["ogImage"].as_str())
+                                        .map(|s| s.to_string());
+                                    let owner_login = p["owner"]["login"]
+                                        .as_str()
+                                        .or_else(|| p["owner"]["name"].as_str())
+                                        .map(|s| s.to_string())
+                                        .or_else(|| p["owner"]["uid"].as_u64().map(|n| n.to_string()))
+                                        .unwrap_or_default();
+                                    let header = d["header"].as_str().map(|s| s.to_string());
+
+                                    items.push(PersonalPlaylistDto {
+                                        kind,
+                                        owner_login,
+                                        title,
+                                        description,
+                                        cover_uri,
+                                        track_count,
+                                        header,
+                                    });
                                 }
-                                let title = p["title"].as_str().unwrap_or("Персональный микс").to_string();
-                                let description = p["description"].as_str().map(|s| s.to_string());
-                                let track_count = p["trackCount"].as_u64().unwrap_or(0) as u32;
-                                let cover_uri = p["cover"]["uri"]
-                                    .as_str()
-                                    .or_else(|| p["ogImage"].as_str())
-                                    .map(|s| s.to_string());
-                                let owner_login = p["owner"]["login"]
-                                    .as_str()
-                                    .or_else(|| p["owner"]["name"].as_str())
-                                    .map(|s| s.to_string())
-                                    .or_else(|| p["owner"]["uid"].as_u64().map(|n| n.to_string()))
-                                    .unwrap_or_else(|| uid.to_string());
-                                let header = d["header"].as_str().map(|s| s.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        items
+    };
 
-                                personal_playlists.push(PersonalPlaylistDto {
-                                    kind,
-                                    owner_login,
-                                    title,
-                                    description,
-                                    cover_uri,
-                                    track_count,
-                                    header,
+    // 2. Chart Top-100 from /landing3/chart
+    let chart_fut = async {
+        let mut chart_tracks = Vec::new();
+        if let Ok(resp) = client
+            .get("https://api.music.yandex.net/landing3/chart")
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    let chart_block = json.get("result").and_then(|r| r.get("chart"));
+                    let tracks_arr = chart_block
+                        .and_then(|c| c.get("tracks"))
+                        .or_else(|| json.get("result").and_then(|r| r.get("tracks")))
+                        .and_then(|t| t.as_array());
+
+                    if let Some(tracks_arr) = tracks_arr {
+                        for (idx, item) in tracks_arr.iter().enumerate() {
+                            let track_val = if item.get("track").is_some() {
+                                &item["track"]
+                            } else {
+                                item
+                            };
+
+                            if let Some(track_dto) = parse_track_dto(track_val) {
+                                let chart_meta = item.get("chart").or_else(|| item.get("chartProgress"));
+                                let position = chart_meta
+                                    .and_then(|c| c["position"].as_u64())
+                                    .map(|n| n as u32)
+                                    .unwrap_or(idx as u32 + 1);
+                                let progress = chart_meta
+                                    .and_then(|c| c["progress"].as_str())
+                                    .map(|s| s.to_string());
+                                let shift = chart_meta
+                                    .and_then(|c| c["shift"].as_i64())
+                                    .map(|n| n as i32);
+
+                                chart_tracks.push(ChartTrackDto {
+                                    track: track_dto,
+                                    position,
+                                    progress,
+                                    shift,
                                 });
                             }
                         }
@@ -769,98 +934,57 @@ pub async fn get_landing() -> Result<LandingDataDto> {
                 }
             }
         }
-    }
+        chart_tracks
+    };
 
-    // 2. Fetch Chart Top-100 from /landing3/chart
-    let chart_url = "https://api.music.yandex.net/landing3/chart";
-    if let Ok(resp) = client
-        .get(chart_url)
-        .header("Authorization", format!("OAuth {}", token))
-        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                let chart_block = json.get("result").and_then(|r| r.get("chart"));
-                let tracks_arr = chart_block
-                    .and_then(|c| c.get("tracks"))
-                    .or_else(|| json.get("result").and_then(|r| r.get("tracks")))
-                    .and_then(|t| t.as_array());
-
-                if let Some(tracks_arr) = tracks_arr {
-                    for (idx, item) in tracks_arr.iter().enumerate() {
-                        let track_val = if item.get("track").is_some() {
-                            &item["track"]
-                        } else {
-                            item
-                        };
-
-                        if let Some(track_dto) = parse_track_dto(track_val) {
-                            let chart_meta = item.get("chart").or_else(|| item.get("chartProgress"));
-                            let position = chart_meta
-                                .and_then(|c| c["position"].as_u64())
-                                .map(|n| n as u32)
-                                .unwrap_or(idx as u32 + 1);
-                            let progress = chart_meta
-                                .and_then(|c| c["progress"].as_str())
-                                .map(|s| s.to_string());
-                            let shift = chart_meta
-                                .and_then(|c| c["shift"].as_i64())
-                                .map(|n| n as i32);
-
-                            chart_tracks.push(ChartTrackDto {
-                                track: track_dto,
-                                position,
-                                progress,
-                                shift,
-                            });
+    // 3. New Releases from /landing3/new-releases
+    let releases_fut = async {
+        let mut new_releases = Vec::new();
+        if let Ok(resp) = client
+            .get("https://api.music.yandex.net/landing3/new-releases")
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(releases_arr) = json
+                        .get("result")
+                        .and_then(|r| r.get("newReleases"))
+                        .and_then(|nr| nr.as_array())
+                    {
+                        let mut album_ids: Vec<String> = Vec::new();
+                        for item in releases_arr.iter().take(24) {
+                            if let Some(id_num) = item.as_u64() {
+                                album_ids.push(id_num.to_string());
+                            } else if let Some(id_str) = item.as_str() {
+                                album_ids.push(id_str.to_string());
+                            } else if let Some(dto) = parse_album_dto(item) {
+                                new_releases.push(dto);
+                            }
                         }
-                    }
-                }
-            }
-        }
-    }
 
-    // 3. Fetch New Releases from /landing3/new-releases
-    let releases_url = "https://api.music.yandex.net/landing3/new-releases";
-    if let Ok(resp) = client
-        .get(releases_url)
-        .header("Authorization", format!("OAuth {}", token))
-        .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(releases_arr) = json.get("result").and_then(|r| r.get("newReleases")).and_then(|nr| nr.as_array()) {
-                    let mut album_ids: Vec<String> = Vec::new();
-                    for item in releases_arr.iter().take(24) {
-                        if let Some(id_num) = item.as_u64() {
-                            album_ids.push(id_num.to_string());
-                        } else if let Some(id_str) = item.as_str() {
-                            album_ids.push(id_str.to_string());
-                        } else if let Some(dto) = parse_album_dto(item) {
-                            new_releases.push(dto);
-                        }
-                    }
-
-                    if !album_ids.is_empty() && new_releases.is_empty() {
-                        let batch_ids = album_ids.join(",");
-                        let albums_url = format!("https://api.music.yandex.net/albums?album-ids={}", batch_ids);
-                        if let Ok(alb_resp) = client
-                            .get(&albums_url)
-                            .header("Authorization", format!("OAuth {}", token))
-                            .header("X-Yandex-Music-Client", "YandexMusicAndroid/24022432")
-                            .send()
-                            .await
-                        {
-                            if alb_resp.status().is_success() {
-                                if let Ok(alb_json) = alb_resp.json::<serde_json::Value>().await {
-                                    if let Some(albs) = alb_json.get("result").and_then(|r| r.as_array()) {
-                                        for alb in albs {
-                                            if let Some(dto) = parse_album_dto(alb) {
-                                                new_releases.push(dto);
+                        if !album_ids.is_empty() && new_releases.is_empty() {
+                            let batch_ids = album_ids.join(",");
+                            let albums_url =
+                                format!("https://api.music.yandex.net/albums?album-ids={}", batch_ids);
+                            if let Ok(alb_resp) = client
+                                .get(&albums_url)
+                                .header("Authorization", format!("OAuth {}", token))
+                                .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+                                .send()
+                                .await
+                            {
+                                if alb_resp.status().is_success() {
+                                    if let Ok(alb_json) = alb_resp.json::<serde_json::Value>().await {
+                                        if let Some(albs) =
+                                            alb_json.get("result").and_then(|r| r.as_array())
+                                        {
+                                            for alb in albs {
+                                                if let Some(dto) = parse_album_dto(alb) {
+                                                    new_releases.push(dto);
+                                                }
                                             }
                                         }
                                     }
@@ -871,6 +995,25 @@ pub async fn get_landing() -> Result<LandingDataDto> {
                 }
             }
         }
+        new_releases
+    };
+
+    let (uid, mut personal_playlists, extra_ppl, chart_tracks, new_releases) =
+        tokio::join!(uid_fut, feed_fut, landing_ppl_fut, chart_fut, releases_fut);
+
+    let uid_str = uid.to_string();
+    for pl in &mut personal_playlists {
+        if pl.owner_login.is_empty() {
+            pl.owner_login = uid_str.clone();
+        }
+    }
+    for mut pl in extra_ppl {
+        if !personal_playlists.iter().any(|existing| existing.kind == pl.kind) {
+            if pl.owner_login.is_empty() {
+                pl.owner_login = uid_str.clone();
+            }
+            personal_playlists.push(pl);
+        }
     }
 
     Ok(LandingDataDto {
@@ -878,6 +1021,275 @@ pub async fn get_landing() -> Result<LandingDataDto> {
         chart_tracks,
         new_releases,
     })
+}
+
+pub async fn report_play_audio(params: &PlayAudioParamsDto) -> Result<()> {
+    let token = get_token().ok_or_else(|| anyhow!("Не авторизован"))?;
+    let uid = get_current_uid().await?;
+    let client = get_http_client();
+
+    let now_iso = Utc::now().to_rfc3339();
+    let timestamp = params
+        .timestamp
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&now_iso);
+    let client_now = params
+        .client_now
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&now_iso);
+
+    let default_from = if params
+        .radio_session_id
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+    {
+        "mobile-home-rup_main-radio-default"
+    } else {
+        "desktop_win-home-playlist_of_the_day-playlist-default"
+    };
+    let from_val = params
+        .from
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_from);
+
+    let from_cache = if params.from_cache.unwrap_or(false) {
+        "true"
+    } else {
+        "false"
+    };
+
+    let play_id = if params.play_id.trim().is_empty() {
+        format!("ym-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0))
+    } else {
+        params.play_id.clone()
+    };
+
+    let track_len_str = format!("{:.1}", params.track_length_seconds.max(0.0));
+    let total_played_str = format!("{:.1}", params.total_played_seconds.max(0.0));
+    let end_pos_str = format!("{:.1}", params.end_position_seconds.max(0.0));
+    let uid_str = uid.to_string();
+
+    let mut form_fields: Vec<(&str, String)> = vec![
+        ("track-id", params.track_id.clone()),
+        ("from", from_val.to_string()),
+        ("from-cache", from_cache.to_string()),
+        ("play-id", play_id),
+        ("uid", uid_str),
+        ("timestamp", timestamp.to_string()),
+        ("client-now", client_now.to_string()),
+        ("track-length-seconds", track_len_str),
+        ("total-played-seconds", total_played_str),
+        ("end-position-seconds", end_pos_str),
+    ];
+
+    if let Some(ref album_id) = params.album_id {
+        if !album_id.trim().is_empty() {
+            form_fields.push(("album-id", album_id.clone()));
+        }
+    }
+    if let Some(ref playlist_id) = params.playlist_id {
+        if !playlist_id.trim().is_empty() {
+            form_fields.push(("playlist-id", playlist_id.clone()));
+        }
+    }
+    if let Some(ref radio_sid) = params.radio_session_id {
+        if !radio_sid.trim().is_empty() {
+            form_fields.push(("radio-session-id", radio_sid.clone()));
+        }
+    }
+
+    let resp = client
+        .post("https://api.music.yandex.net/play-audio")
+        .header("Authorization", format!("OAuth {}", token))
+        .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+        .form(&form_fields)
+        .send()
+        .await?;
+
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(anyhow!("Ошибка /play-audio: статус {}", resp.status()))
+    }
+}
+
+fn parse_history_timestamp_ms(raw: Option<&str>) -> Option<i64> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp_millis());
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        if let Some(dt) = d.and_hms_opt(12, 0, 0) {
+            return Some(dt.and_utc().timestamp_millis());
+        }
+    }
+    None
+}
+
+fn collect_history_entries_from_value(
+    val: &serde_json::Value,
+    inherited_date: Option<&str>,
+    resolved: &mut Vec<YandexHistoryItemDto>,
+    pending_ids: &mut Vec<(String, Option<String>)>,
+) {
+    let local_date = val
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("playedAt").and_then(|v| v.as_str()))
+        .or_else(|| val.get("date").and_then(|v| v.as_str()))
+        .or(inherited_date);
+
+    // 1. Direct fullModel or track object
+    if let Some(fm) = val.get("fullModel") {
+        if fm.get("artists").is_some() || fm.get("durationMs").is_some() {
+            if let Some(dto) = parse_track_dto(fm) {
+                resolved.push(YandexHistoryItemDto {
+                    track: dto,
+                    played_at: local_date.map(|s| s.to_string()),
+                    timestamp_ms: parse_history_timestamp_ms(local_date),
+                });
+                return;
+            }
+        }
+    }
+
+    if let Some(tr) = val.get("track") {
+        if tr.is_object() {
+            if let Some(dto) = parse_track_dto(tr) {
+                resolved.push(YandexHistoryItemDto {
+                    track: dto,
+                    played_at: local_date.map(|s| s.to_string()),
+                    timestamp_ms: parse_history_timestamp_ms(local_date),
+                });
+                return;
+            }
+        }
+    }
+
+    // 2. Track itemId without fullModel (e.g. { itemId: { trackId: "123", albumId: "456" } })
+    if let Some(item_id) = val.get("itemId") {
+        let tid = item_id
+            .get("trackId")
+            .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())));
+        if let Some(id) = tid {
+            if !id.is_empty() {
+                pending_ids.push((id, local_date.map(|s| s.to_string())));
+                return;
+            }
+        }
+    }
+
+    // 3. Direct track-like object itself
+    if val.get("id").is_some() && val.get("title").is_some() && val.get("artists").is_some() {
+        if let Some(dto) = parse_track_dto(val) {
+            resolved.push(YandexHistoryItemDto {
+                track: dto,
+                played_at: local_date.map(|s| s.to_string()),
+                timestamp_ms: parse_history_timestamp_ms(local_date),
+            });
+            return;
+        }
+    }
+
+    // 4. Traverse known nested containers
+    for key in ["historyTabs", "tabs", "items", "tracks", "events", "days"] {
+        if let Some(arr) = val.get(key).and_then(|v| v.as_array()) {
+            for child in arr {
+                collect_history_entries_from_value(child, local_date, resolved, pending_ids);
+            }
+        }
+    }
+    if let Some(data_obj) = val.get("data") {
+        if data_obj.is_object() || data_obj.is_array() {
+            if let Some(arr) = data_obj.as_array() {
+                for child in arr {
+                    collect_history_entries_from_value(child, local_date, resolved, pending_ids);
+                }
+            } else {
+                collect_history_entries_from_value(data_obj, local_date, resolved, pending_ids);
+            }
+        }
+    }
+    if let Some(item_obj) = val.get("item") {
+        if item_obj.is_object() {
+            collect_history_entries_from_value(item_obj, local_date, resolved, pending_ids);
+        }
+    }
+}
+
+pub async fn get_yandex_history() -> Result<Vec<YandexHistoryItemDto>> {
+    let token = match get_token() {
+        Some(t) => t,
+        None => return Ok(Vec::new()),
+    };
+    let client = get_http_client();
+
+    let mut resolved: Vec<YandexHistoryItemDto> = Vec::new();
+    let mut pending_ids: Vec<(String, Option<String>)> = Vec::new();
+
+    let endpoints = [
+        "https://api.music.yandex.net/music-history?fullModelsCount=100",
+        "https://api.music.yandex.net/music-history/tabs",
+    ];
+
+    for url in endpoints {
+        if let Ok(resp) = client
+            .get(url)
+            .header("Authorization", format!("OAuth {}", token))
+            .header("X-Yandex-Music-Client", YM_CLIENT_HEADER)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    let root = json.get("result").unwrap_or(&json);
+                    collect_history_entries_from_value(root, None, &mut resolved, &mut pending_ids);
+                    if !resolved.is_empty() || !pending_ids.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Hydrate any track IDs that lacked fullModel (up to 100 unique tracks)
+    if !pending_ids.is_empty() {
+        let mut seen_pending: HashSet<String> = HashSet::new();
+        let unique_ids: Vec<String> = pending_ids
+            .iter()
+            .filter_map(|(id, _)| {
+                if seen_pending.insert(id.clone()) {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .take(100)
+            .collect();
+
+        if let Ok(fetched) = get_tracks_by_ids(&unique_ids).await {
+            let track_map: HashMap<String, TrackItemDto> =
+                fetched.into_iter().map(|t| (t.id.clone(), t)).collect();
+            for (tid, played_at) in pending_ids.into_iter().take(200) {
+                if let Some(dto) = track_map.get(&tid) {
+                    let ts = parse_history_timestamp_ms(played_at.as_deref());
+                    resolved.push(YandexHistoryItemDto {
+                        track: dto.clone(),
+                        played_at,
+                        timestamp_ms: ts,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(resolved)
 }
 
 pub async fn search_music(query: &str) -> Result<SearchResultsDto> {

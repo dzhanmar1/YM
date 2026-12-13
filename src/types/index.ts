@@ -110,7 +110,30 @@ export interface SyncedLyrics {
 export interface RotorStation {
   station_id: string;
   batch_id: string;
+  radio_session_id?: string;
+  radioSessionId?: string;
   tracks: TrackItem[];
+}
+
+export interface PlayAudioParams {
+  trackId: string;
+  albumId?: string;
+  from?: string;
+  fromCache?: boolean;
+  playId: string;
+  trackLengthSeconds: number;
+  totalPlayedSeconds: number;
+  endPositionSeconds: number;
+  timestamp?: string;
+  clientNow?: string;
+  playlistId?: string;
+  radioSessionId?: string;
+}
+
+export interface YandexHistoryItem {
+  track: TrackItem;
+  played_at?: string;
+  timestamp_ms?: number;
 }
 
 export interface PersonalPlaylist {

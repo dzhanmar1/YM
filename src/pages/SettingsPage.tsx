@@ -20,6 +20,7 @@ import {
   Snowflake,
   AudioWaveform,
   MessageSquare,
+  ShieldOff,
 } from 'lucide-react';
 import * as api from '../api';
 import { triggerHaptic } from '../utils/haptics';
@@ -30,6 +31,7 @@ import { useWindowStore } from '../store/windowStore';
 import { useEqualizerStore } from '../store/equalizerStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useUpdaterStore } from '../store/updaterStore';
+import { useCensorStore } from '../store/censorStore';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import type { CacheStats, AudioQuality } from '../types';
@@ -74,6 +76,25 @@ export function SettingsPage() {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const installUpdate = useUpdaterStore((s) => s.installUpdate);
   const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
+
+  const censorEnabled = useCensorStore((s) => s.enabled);
+  const setCensorEnabled = useCensorStore((s) => s.setEnabled);
+  const censorDbLoaded = useCensorStore((s) => s.dbLoaded);
+  const censorDbLoading = useCensorStore((s) => s.dbLoading);
+  const censorTrackCount = useCensorStore((s) => s.trackCount);
+  const censorAlbumCount = useCensorStore((s) => s.albumCount);
+  const censorLastUpdated = useCensorStore((s) => s.lastUpdated);
+  const censorError = useCensorStore((s) => s.error);
+  const refreshCensorDb = useCensorStore((s) => s.refreshDb);
+
+  const formattedCensorUpdated = censorLastUpdated
+    ? new Date(censorLastUpdated).toLocaleString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
 
   const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.2';
 
@@ -236,6 +257,98 @@ export function SettingsPage() {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* FckCensor: Anti-Censorship & Restored Tracks Section */}
+      <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldOff size={16} className="text-accent" />
+            <h2 className="font-label text-label-xs uppercase tracking-wider text-muted font-bold">
+              Антицензура и удалённые треки (FckCensor)
+            </h2>
+          </div>
+          <span
+            className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+              censorEnabled
+                ? 'bg-accent/15 border-accent/40 text-accent font-semibold'
+                : 'bg-dark-surface-container border-dark-outline-variant text-muted'
+            }`}
+          >
+            {censorEnabled ? 'Активно' : 'Выкл'}
+          </span>
+        </div>
+
+        <div
+          onClick={() => {
+            const next = !censorEnabled;
+            setCensorEnabled(next);
+            triggerHaptic('selection');
+          }}
+          className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+        >
+          <div className="min-w-0">
+            <span className="font-title text-title-sm text-dark-on-surface">
+              Автозамена зацензуренных и удалённых треков
+            </span>
+            <p className="font-body text-label-xs text-muted mt-0.5">
+              Подменяет треки с запикиваниями и восстанавливает удалённые композиции из базы FckCensor. Заменённые треки помечаются звёздочкой <span className="text-accent font-bold">*</span> — в плеере всегда можно в 1 клик переключиться обратно на оригинал Яндекса.
+            </p>
+          </div>
+
+          <div
+            className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+              censorEnabled ? 'bg-accent' : 'bg-dark-surface-container-highest'
+            }`}
+          >
+            <div
+              className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                censorEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40">
+          <div className="flex flex-col min-w-0">
+            <span className="font-title text-title-sm text-dark-on-surface truncate">
+              {censorDbLoading && !censorDbLoaded
+                ? 'Загрузка базы FckCensor...'
+                : censorDbLoaded
+                ? `В базе ${censorTrackCount.toLocaleString('ru-RU')} треков${
+                    censorAlbumCount > 0 ? ` · ${censorAlbumCount} альб.` : ''
+                  }`
+                : 'База ещё не загружена'}
+            </span>
+            <span className="font-mono text-label-xs text-muted truncate">
+              {formattedCensorUpdated
+                ? `Обновлено: ${formattedCensorUpdated}`
+                : 'Кэш обновляется автоматически раз в 6 часов'}
+            </span>
+            {censorError && (
+              <span className="font-body text-label-xs text-rose-400 mt-0.5 break-words">
+                {censorError}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              refreshCensorDb(true);
+            }}
+            disabled={censorDbLoading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface hover:border-accent/50 bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-50 shrink-0 self-start sm:self-center cursor-pointer"
+          >
+            {censorDbLoading ? (
+              <Loader2 size={14} className="animate-spin text-accent" />
+            ) : (
+              <RefreshCw size={14} />
+            )}
+            <span>{censorDbLoading ? 'Обновление...' : 'Обновить базу'}</span>
+          </button>
         </div>
       </section>
 

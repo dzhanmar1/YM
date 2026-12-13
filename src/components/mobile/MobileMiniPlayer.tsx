@@ -15,11 +15,18 @@ export function MobileMiniPlayer() {
   const playbackSource = usePlayerStore((s) => s.playbackSource);
   const queue = usePlayerStore((s) => s.queue);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const currentTrackCensor = usePlayerStore((s) => s.currentTrackCensor);
 
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const playNext = usePlayerStore((s) => s.playNext);
   const playPrev = usePlayerStore((s) => s.playPrev);
   const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
+
+  const censorActive = Boolean(currentTrackCensor?.active);
+  const censorTooltip =
+    currentTrackCensor?.reason === 'restored'
+      ? 'Восстановлен удалённый трек (FckCensor)'
+      : 'Убраны запикивания (FckCensor)';
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -333,8 +340,17 @@ export function MobileMiniPlayer() {
         )}
 
         <div className="flex flex-col min-w-0">
-          <span className="font-title text-label-lg text-dark-on-surface truncate font-semibold">
-            {currentTrack.title}
+          <span className="font-title text-label-lg text-dark-on-surface font-semibold flex items-center min-w-0">
+            <span className="truncate">{currentTrack.title}</span>
+            {censorActive && (
+              <span
+                title={censorTooltip}
+                aria-label={censorTooltip}
+                className="ml-0.5 text-accent font-extrabold shrink-0"
+              >
+                *
+              </span>
+            )}
           </span>
           <span className="font-body text-label-md text-muted truncate">
             {artistsStr} · {playbackSource || (waveMode ? 'Моя Волна' : 'YM')}

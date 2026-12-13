@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
   Sparkles,
   SlidersHorizontal,
   Search,
-  Loader2,
   Disc,
   Settings,
   Download,
@@ -32,6 +31,9 @@ import { TrackItemRow } from '../components/TrackItemRow';
 import { ArtistLinks } from '../components/ArtistLinks';
 import { WaveVisualizerOrb } from '../components/WaveVisualizerOrb';
 import { WeeklyStatsCard } from '../components/WeeklyStatsCard';
+import { MonthlyTopArtists } from '../components/MonthlyTopArtists';
+import { LandingSkeleton } from '../components/Skeletons';
+import { cachedFetch, getCached } from '../utils/pageCache';
 import type { LandingData, PersonalPlaylist } from '../types';
 import { formatCoverUrl } from '../types';
 import { triggerHaptic } from '../utils/haptics';
@@ -57,11 +59,16 @@ const MOOD_CHIPS = [
   { id: 'workout', label: 'Тренировка', type: 'activity' as const, icon: Flame, color: '#EF4444' },
 ] as const;
 
+const LANDING_CACHE_KEY = 'landing:data';
+
 export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) {
-  const [data, setData] = useState<LandingData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCached = useMemo(() => getCached<LandingData>(LANDING_CACHE_KEY), []);
+  const [data, setData] = useState<LandingData | null>(initialCached);
+  const [loading, setLoading] = useState(!initialCached);
   const [viewMode, setViewMode] = useState<'overview' | 'chart'>('overview');
   const [scrolledPastHero, setScrolledPastHero] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevScrollNonceRef = useRef<number | null>(null);
 
   const handleLandingScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const threshold = isMobile ? 300 : 220;
@@ -89,24 +96,61 @@ export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) 
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
   const openAlbum = useNavigationStore((s) => s.openAlbum);
   const openSearch = useNavigationStore((s) => s.openSearch);
+  const activeRootTab = useNavigationStore((s) => s.activeRootTab);
+  const scrollToTopNonce = useNavigationStore((s) => s.scrollToTopNonce);
 
   const isMobile = useIsMobile();
 
-  useEffect(() => {
-    loadLandingData();
-  }, []);
-
-  const loadLandingData = async () => {
-    setLoading(true);
+  const loadLandingData = useCallback(async (force = false) => {
+    if (!getCached<LandingData>(LANDING_CACHE_KEY)) {
+      setLoading(true);
+    }
     try {
-      const res = await api.getLanding();
+      const res = await cachedFetch<LandingData>(
+        LANDING_CACHE_KEY,
+        () => api.getLanding(),
+        {
+          ttlMs: 5 * 60 * 1000,
+          staleMs: 30 * 60 * 1000,
+          force,
+          onRevalidate: (fresh) => {
+            setData(fresh);
+          },
+        }
+      );
       setData(res);
     } catch (err) {
       console.error('Failed to load landing data:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadLandingData(false);
+  }, [loadLandingData]);
+
+  // Silent SWR check when tab becomes active again
+  useEffect(() => {
+    if (isActive) {
+      loadLandingData(false);
+    }
+  }, [isActive, loadLandingData]);
+
+  // Smooth scroll to top when tapping already-active Home tab
+  useEffect(() => {
+    if (prevScrollNonceRef.current === null) {
+      prevScrollNonceRef.current = scrollToTopNonce;
+      return;
+    }
+    if (scrollToTopNonce !== prevScrollNonceRef.current) {
+      prevScrollNonceRef.current = scrollToTopNonce;
+      if (isActive && activeRootTab === 'landing') {
+        if (viewMode === 'chart') setViewMode('overview');
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, [scrollToTopNonce, isActive, activeRootTab, viewMode]);
 
   const handleToggleCharacter = (charId: string) => {
     triggerHaptic('selection');
@@ -186,9 +230,10 @@ export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) 
 
   if (loading && !data) {
     return (
-      <div className="h-full flex items-center justify-center gap-gutter-md text-muted font-mono text-label-md">
-        <Loader2 size={26} className="animate-spin text-accent" />
-        <span className="tracking-wider">СИНХРОНИЗАЦИЯ ПОТОКА...</span>
+      <div className="h-full overflow-y-auto no-scrollbar px-4 sm:px-6 lg:px-10 py-6 pb-28">
+        <div className="ym-page-container">
+          <LandingSkeleton />
+        </div>
       </div>
     );
   }
@@ -350,6 +395,7 @@ export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) 
         </div>
 
         <div
+          ref={scrollContainerRef}
           onScroll={handleLandingScroll}
           className="relative z-10 h-full w-full flex flex-col pb-44 bg-transparent text-dark-on-surface antialiased select-none overflow-y-auto overflow-x-hidden no-scrollbar"
         >
@@ -522,6 +568,9 @@ export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) 
 
           {/* 1c. Local Weekly Stats Bento Card */}
           <WeeklyStatsCard compact={true} />
+
+          {/* 1d. Monthly Top Artists Widget */}
+          <MonthlyTopArtists variant="compact" />
 
           {/* 2. Bento Mixes ("Собрано для вас") */}
           <section className="flex flex-col gap-gutter-md" aria-labelledby="bento-mixes-title">
@@ -771,6 +820,7 @@ export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) 
       </div>
 
       <div
+        ref={scrollContainerRef}
         onScroll={handleLandingScroll}
         className="relative z-10 h-full overflow-y-auto text-dark-on-surface px-6 lg:px-10 py-6 pb-28 no-scrollbar"
       >
@@ -934,8 +984,9 @@ export function LandingPage({ onSelectTab, isActive = true }: LandingPageProps) 
               </div>
             </section>
 
-            {/* Local Weekly Listening Stats */}
+            {/* Local Weekly Listening Stats & Monthly Top Artists */}
             <WeeklyStatsCard />
+            <MonthlyTopArtists variant="compact" />
 
             {/* Personal Playlists Adaptive Grid */}
             {personalPlaylists.length > 0 && (

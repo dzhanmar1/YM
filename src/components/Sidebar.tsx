@@ -17,11 +17,14 @@ import { useNavigationStore } from '../store/navigationStore';
 import { useWindowStore } from '../store/windowStore';
 import { useUpdaterStore } from '../store/updaterStore';
 import { formatCoverUrl, type Playlist } from '../types';
+import { cachedFetch, getCached } from '../utils/pageCache';
 
 interface SidebarProps {
   currentTab: 'landing' | 'collection' | 'search';
   onSelectTab: (tab: 'landing' | 'collection' | 'search') => void;
 }
+
+const PLAYLISTS_CACHE_KEY = 'user:playlists';
 
 export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
   const collapsed = useWindowStore((s) => s.sidebarCollapsed);
@@ -32,16 +35,23 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
 
   const authenticated = useAuthStore((s) => s.status?.authenticated);
   const stack = useNavigationStore((s) => s.stack);
+  const tabStacks = useNavigationStore((s) => s.tabStacks);
   const openPlaylist = useNavigationStore((s) => s.openPlaylist);
   const openHistory = useNavigationStore((s) => s.openHistory);
+  const resetTabToRoot = useNavigationStore((s) => s.resetTabToRoot);
 
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>(
+    () => getCached<Playlist[]>(PLAYLISTS_CACHE_KEY) || []
+  );
 
   useEffect(() => {
     if (!authenticated) return;
     let cancelled = false;
-    api
-      .getUserPlaylists()
+    cachedFetch<Playlist[]>(PLAYLISTS_CACHE_KEY, () => api.getUserPlaylists(), {
+      onRevalidate: (fresh) => {
+        if (!cancelled) setPlaylists(fresh || []);
+      },
+    })
       .then((list) => {
         if (!cancelled) setPlaylists(list || []);
       })
@@ -54,33 +64,39 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
   const topDetail = stack.length > 0 ? stack[stack.length - 1] : null;
   const isHistoryActive = topDetail?.type === 'history';
   const activePlaylistKind = topDetail?.type === 'playlist' ? topDetail.kind : null;
+  const isSidebarPlaylistActive =
+    activePlaylistKind !== null && playlists.some((pl) => pl.kind === activePlaylistKind);
 
   const navItems: Array<{
     id: 'landing' | 'collection' | 'search' | 'history';
     label: string;
     icon: typeof Radio;
     active: boolean;
+    hasNestedStack?: boolean;
     onClick: () => void;
   }> = [
     {
       id: 'landing',
       label: 'Главная',
       icon: Radio,
-      active: currentTab === 'landing' && !topDetail,
+      active: currentTab === 'landing' && !isHistoryActive && !isSidebarPlaylistActive,
+      hasNestedStack: tabStacks.landing.length > 0,
       onClick: () => onSelectTab('landing'),
     },
     {
       id: 'collection',
       label: 'Коллекция',
       icon: Library,
-      active: currentTab === 'collection' && !topDetail,
+      active: currentTab === 'collection' && !isHistoryActive && !isSidebarPlaylistActive,
+      hasNestedStack: tabStacks.collection.length > 0,
       onClick: () => onSelectTab('collection'),
     },
     {
       id: 'search',
       label: 'Поиск',
       icon: Search,
-      active: currentTab === 'search' && !topDetail,
+      active: currentTab === 'search' && !isHistoryActive && !isSidebarPlaylistActive,
+      hasNestedStack: tabStacks.search.length > 0,
       onClick: () => onSelectTab('search'),
     },
     {
@@ -108,7 +124,13 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
               key={item.id}
               type="button"
               onClick={item.onClick}
-              title={collapsed ? item.label : undefined}
+              title={
+                collapsed
+                  ? item.label
+                  : item.active && item.hasNestedStack
+                  ? 'Нажмите ещё раз, чтобы вернуться в начало раздела'
+                  : undefined
+              }
               className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold spring-press cursor-pointer ${
                 collapsed ? 'justify-center px-0' : ''
               } ${
@@ -131,7 +153,14 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
                 className="shrink-0 transition-colors"
                 style={{ color: item.active ? 'var(--dynamic-accent)' : undefined }}
               />
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              {!collapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
+              {!collapsed && item.hasNestedStack && !item.active && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-white/30 shrink-0"
+                  title="Открыта страница внутри раздела"
+                />
+              )}
             </button>
           );
         })}
@@ -169,7 +198,7 @@ export function Sidebar({ currentTab, onSelectTab }: SidebarProps) {
         <div className="flex-1 overflow-y-auto no-scrollbar px-2 space-y-0.5">
           <button
             type="button"
-            onClick={() => onSelectTab('collection')}
+            onClick={() => resetTabToRoot('collection')}
             title={collapsed ? 'Любимые треки' : undefined}
             className={`w-full flex items-center gap-2.5 rounded-lg py-2 spring-press cursor-pointer ${
               collapsed ? 'justify-center px-0' : 'px-2.5'

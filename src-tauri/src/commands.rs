@@ -6,8 +6,8 @@ use crate::library;
 use crate::lyrics::{self, SyncedLyrics};
 use crate::models::{
     AlbumDetailsDto, AppUpdateInfoDto, ArtistDetailsDto, ArtistDto, AuthStatus, CacheStatsDto,
-    LandingDataDto, LikedTrackRefDto, PlaylistDto, RotorStationDto, SearchResultsDto,
-    StreamInfoDto, TrackItemDto,
+    LandingDataDto, LikedTrackRefDto, PlayAudioParamsDto, PlaylistDto, RotorStationDto,
+    SearchResultsDto, StreamInfoDto, TrackItemDto, YandexHistoryItemDto,
 };
 use crate::proxy;
 use crate::rotor;
@@ -46,6 +46,11 @@ pub async fn cmd_extract_token_from_cookies(cookies: String) -> Result<String, S
 #[tauri::command]
 pub fn cmd_get_stream_url(track_id: String) -> String {
     proxy::get_stream_url(&track_id)
+}
+
+#[tauri::command]
+pub fn cmd_get_external_proxy_url(url: String) -> String {
+    proxy::get_external_proxy_url(&url)
 }
 
 #[tauri::command]
@@ -249,10 +254,27 @@ pub async fn cmd_start_custom_wave(
 pub async fn cmd_get_station_tracks(
     station_id: String,
     last_track_id: Option<String>,
+    radio_session_id: Option<String>,
+    queue: Option<Vec<String>>,
 ) -> Result<RotorStationDto, String> {
-    rotor::get_station_tracks(&station_id, last_track_id, None, None)
+    rotor::get_station_tracks(&station_id, last_track_id, radio_session_id, queue)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_rotor_session_tracks(
+    radio_session_id: String,
+    queue: Vec<String>,
+    station_id: Option<String>,
+) -> Result<RotorStationDto, String> {
+    rotor::get_session_tracks(
+        &radio_session_id,
+        &queue,
+        station_id.as_deref().unwrap_or("user:onyourwave"),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -263,6 +285,7 @@ pub async fn cmd_send_rotor_feedback(
     album_id: Option<String>,
     feedback_type: String,
     total_played_seconds: Option<f64>,
+    radio_session_id: Option<String>,
 ) -> Result<(), String> {
     rotor::send_rotor_feedback(
         &station_id,
@@ -271,9 +294,24 @@ pub async fn cmd_send_rotor_feedback(
         album_id.as_deref(),
         &feedback_type,
         total_played_seconds,
+        radio_session_id.as_deref(),
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_report_play_audio(params: PlayAudioParamsDto) -> Result<(), String> {
+    library::report_play_audio(&params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_yandex_history() -> Result<Vec<YandexHistoryItemDto>, String> {
+    library::get_yandex_history()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ==================== LIBRARY, ARTISTS, ALBUMS & SEARCH ====================
@@ -379,8 +417,7 @@ pub async fn cmd_start_entity_wave(
     entity_type: String,
     entity_id: String,
 ) -> Result<RotorStationDto, String> {
-    let station_id = format!("{}:{}", entity_type, entity_id);
-    rotor::get_station_tracks(&station_id, None, None, None)
+    rotor::start_entity_wave(&entity_type, &entity_id)
         .await
         .map_err(|e| e.to_string())
 }

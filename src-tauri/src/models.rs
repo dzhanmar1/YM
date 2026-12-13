@@ -125,7 +125,35 @@ pub struct PlaylistDto {
 pub struct RotorStationDto {
     pub station_id: String,
     pub batch_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radio_session_id: Option<String>,
     pub tracks: Vec<TrackItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayAudioParamsDto {
+    pub track_id: String,
+    pub album_id: Option<String>,
+    pub from: Option<String>,
+    pub from_cache: Option<bool>,
+    pub play_id: String,
+    pub track_length_seconds: f64,
+    pub total_played_seconds: f64,
+    pub end_position_seconds: f64,
+    pub timestamp: Option<String>,
+    pub client_now: Option<String>,
+    pub playlist_id: Option<String>,
+    pub radio_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YandexHistoryItemDto {
+    pub track: TrackItemDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -129,18 +129,22 @@ pub fn run() {
             cmd_extract_token_from_cookies,
             // Stream, Audio Device & Cache
             cmd_get_stream_url,
+            cmd_get_external_proxy_url,
             cmd_get_stream_info,
             cmd_get_audio_output_device,
             cmd_get_cache_stats,
             cmd_clear_cache,
             // Lyrics
             cmd_get_lyrics,
-            // Rotor («Моя волна»)
+            // Rotor («Моя волна») & Listening History
             cmd_start_my_wave,
             cmd_start_custom_wave,
             cmd_start_entity_wave,
             cmd_get_station_tracks,
+            cmd_get_rotor_session_tracks,
             cmd_send_rotor_feedback,
+            cmd_report_play_audio,
+            cmd_get_yandex_history,
             // Library, Artists, Albums & Landing
             cmd_get_landing,
             cmd_get_liked_track_ids,

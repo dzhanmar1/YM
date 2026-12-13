@@ -18,6 +18,8 @@ import type {
   LikedTrackRef,
   StreamInfo,
   AppUpdateInfo,
+  PlayAudioParams,
+  YandexHistoryItem,
 } from '../types';
 import { md5 } from '../utils/md5';
 
@@ -412,6 +414,14 @@ export async function getStreamUrl(trackId: string): Promise<string> {
   return buildWebStreamUrl(trackId);
 }
 
+export function buildWebExternalProxyUrl(url: string): string {
+  return `/api/external-stream?url=${encodeURIComponent(url)}`;
+}
+
+export async function getExternalProxyUrl(url: string): Promise<string> {
+  return buildWebExternalProxyUrl(url);
+}
+
 export async function getStreamInfo(trackId: string): Promise<StreamInfo> {
   const token = getToken() || '';
   const quality = localStorage.getItem('audio_quality') || 'hq_320';
@@ -458,7 +468,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v15') {
+        if (k !== 'ym-pwa-v16') {
           await caches.delete(k);
         }
       }
@@ -556,11 +566,72 @@ export async function getLyrics(
   };
 }
 
-export async function startMyWave(): Promise<RotorStation> {
-  return getStationTracks('user:onyourwave');
+function mapWaveLanguage(language?: string): string | null {
+  if (!language) return null;
+  if (language === 'english' || language === 'not-russian') return 'not-russian';
+  if (language === 'instrumental' || language === 'without-words') return 'without-words';
+  if (language === 'russian') return 'russian';
+  return null;
 }
 
-export async function getStationTracks(stationId: string, lastTrackId?: string): Promise<RotorStation> {
+function buildWaveSeeds(stationId: string, options?: CustomWaveOptions): string[] {
+  const base = stationId && stationId.trim() ? stationId.trim() : 'user:onyourwave';
+  const seeds: string[] = [base];
+  if (options?.mood && options.mood !== 'all') {
+    seeds.push(`moodEnergy:${options.mood}`);
+  }
+  if (options?.character && options.character !== 'default') {
+    seeds.push(`diversity:${options.character}`);
+  }
+  const mappedLang = mapWaveLanguage(options?.language);
+  if (mappedLang) {
+    seeds.push(`language:${mappedLang}`);
+  }
+  return seeds;
+}
+
+function parseRotorTracksFromResult(result: any): TrackItem[] {
+  const tracks: TrackItem[] = [];
+  if (Array.isArray(result?.sequence)) {
+    for (const item of result.sequence) {
+      const trackVal = item?.track || item;
+      const parsed = parseTrack(trackVal);
+      if (parsed) tracks.push(parsed);
+    }
+  }
+  return tracks;
+}
+
+async function startRotorSession(stationId: string, seeds: string[]): Promise<RotorStation> {
+  const data = await ymFetch('/rotor/session/new', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      seeds,
+      includeTracksInResponse: true,
+      includeWaveModel: true,
+      interactive: true,
+    }),
+  });
+  const result = data?.result || {};
+  const radioSessionId: string | undefined = result.radioSessionId || undefined;
+  const batch_id: string = result.batchId || '';
+  const tracks = parseRotorTracksFromResult(result);
+
+  if (tracks.length === 0) {
+    throw new Error('Rotor session returned no tracks');
+  }
+
+  return {
+    station_id: stationId,
+    batch_id,
+    radio_session_id: radioSessionId,
+    radioSessionId,
+    tracks,
+  };
+}
+
+async function getStationTracksLegacy(stationId: string, lastTrackId?: string): Promise<RotorStation> {
   let url = `/rotor/station/${encodeURIComponent(stationId)}/tracks?settings2=true`;
   if (lastTrackId) {
     url += `&queue=${encodeURIComponent(lastTrackId)}`;
@@ -568,15 +639,7 @@ export async function getStationTracks(stationId: string, lastTrackId?: string):
   const data = await ymFetch(url);
   const result = data.result || {};
   const batch_id = result.batchId || '';
-  const tracks: TrackItem[] = [];
-
-  if (Array.isArray(result.sequence)) {
-    for (const item of result.sequence) {
-      const trackVal = item.track || item;
-      const parsed = parseTrack(trackVal);
-      if (parsed) tracks.push(parsed);
-    }
-  }
+  const tracks = parseRotorTracksFromResult(result);
 
   return {
     station_id: stationId,
@@ -585,42 +648,165 @@ export async function getStationTracks(stationId: string, lastTrackId?: string):
   };
 }
 
-export async function sendRotorFeedback(
+export async function getRotorSessionTracks(
+  radioSessionId: string,
+  queue: string[],
+  stationId = 'user:onyourwave'
+): Promise<RotorStation> {
+  try {
+    const data = await ymFetch(`/rotor/session/${encodeURIComponent(radioSessionId)}/tracks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queue }),
+    });
+    const result = data?.result || {};
+    const nextSid: string = result.radioSessionId || radioSessionId;
+    const batch_id: string = result.batchId || '';
+    const tracks = parseRotorTracksFromResult(result);
+    if (tracks.length > 0) {
+      return {
+        station_id: stationId,
+        batch_id,
+        radio_session_id: nextSid,
+        radioSessionId: nextSid,
+        tracks,
+      };
+    }
+  } catch (err) {
+    console.warn('[getRotorSessionTracks] falling back to legacy station tracks:', err);
+  }
+  return getStationTracksLegacy(stationId, queue[queue.length - 1]);
+}
+
+export async function startMyWave(): Promise<RotorStation> {
+  try {
+    return await startRotorSession('user:onyourwave', ['user:onyourwave']);
+  } catch (err) {
+    console.warn('[startMyWave] Rotor session failed, falling back to legacy:', err);
+    return getStationTracksLegacy('user:onyourwave');
+  }
+}
+
+export async function getStationTracks(
   stationId: string,
-  batchId: string,
+  lastTrackId?: string,
+  radioSessionId?: string,
+  queue?: string[]
+): Promise<RotorStation> {
+  if (radioSessionId && radioSessionId.trim()) {
+    const q = queue && queue.length > 0 ? queue : lastTrackId ? [lastTrackId] : [];
+    return getRotorSessionTracks(radioSessionId, q, stationId);
+  }
+  return getStationTracksLegacy(stationId, lastTrackId);
+}
+
+function buildFeedbackEventPayload(
   trackId: string,
   albumId?: string,
   feedbackType = 'trackStarted',
   totalPlayedSeconds?: number
-): Promise<void> {
-  let url = `/rotor/station/${encodeURIComponent(stationId)}/feedback`;
-  if (batchId) {
-    url += `?batch-id=${encodeURIComponent(batchId)}`;
-  }
-  const body: Record<string, any> = {
+): Record<string, any> {
+  const event: Record<string, any> = {
     type: feedbackType,
     timestamp: new Date().toISOString(),
   };
   if (feedbackType === 'radioStarted') {
-    body.from = 'mobile-home-rup_main-radio-default';
+    event.from = 'mobile-home-rup_main-radio-default';
   } else if (trackId && trackId !== '0') {
     // Yandex Rotor strictly requires composite "trackId:albumId" inside trackId
-    body.trackId =
-      albumId && !trackId.includes(':') ? `${trackId}:${albumId}` : trackId;
+    event.trackId = albumId && !trackId.includes(':') ? `${trackId}:${albumId}` : trackId;
   }
   if (
     feedbackType !== 'radioStarted' &&
     typeof totalPlayedSeconds === 'number' &&
     totalPlayedSeconds > 0
   ) {
-    body.totalPlayedSeconds = Math.round(totalPlayedSeconds * 10) / 10;
+    event.totalPlayedSeconds = Math.round(totalPlayedSeconds * 10) / 10;
+  }
+  return event;
+}
+
+export async function sendRotorFeedback(
+  stationId: string,
+  batchId: string,
+  trackId: string,
+  albumId?: string,
+  feedbackType = 'trackStarted',
+  totalPlayedSeconds?: number,
+  radioSessionId?: string
+): Promise<void> {
+  const event = buildFeedbackEventPayload(trackId, albumId, feedbackType, totalPlayedSeconds);
+
+  if (radioSessionId && radioSessionId.trim()) {
+    try {
+      const sessionBody: Record<string, any> = { event };
+      if (batchId) sessionBody.batchId = batchId;
+      await ymFetch(`/rotor/session/${encodeURIComponent(radioSessionId)}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sessionBody),
+      });
+      return;
+    } catch {
+      // Fall through to legacy station feedback
+    }
+  }
+
+  let url = `/rotor/station/${encodeURIComponent(stationId)}/feedback`;
+  if (batchId) {
+    url += `?batch-id=${encodeURIComponent(batchId)}`;
   }
 
   await ymFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(event),
   }).catch(() => {});
+}
+
+export async function reportPlayAudio(params: PlayAudioParams): Promise<void> {
+  const token = getToken();
+  if (!token || !params.trackId) return;
+  const uid = getStoredUid() || (await ensureUid());
+  const nowIso = new Date().toISOString();
+
+  const body = {
+    ...params,
+    uid: uid || undefined,
+    timestamp: params.timestamp || nowIso,
+    clientNow: params.clientNow || nowIso,
+  };
+
+  try {
+    await fetch('/api/play-audio', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `OAuth ${token}`,
+      },
+      body: JSON.stringify(body),
+      keepalive: true,
+    });
+  } catch (err) {
+    console.warn('[reportPlayAudio] failed:', err);
+  }
+}
+
+export async function getYandexHistory(): Promise<YandexHistoryItem[]> {
+  const token = getToken();
+  if (!token) return [];
+  try {
+    const resp = await fetch('/api/yandex-history', {
+      headers: {
+        Authorization: `OAuth ${token}`,
+      },
+    });
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function getLikedTrackIds(): Promise<LikedTrackRef[]> {
@@ -646,35 +832,48 @@ export async function getLikedTrackIds(): Promise<LikedTrackRef[]> {
 
 export async function getTracksByIds(ids: string[]): Promise<TrackItem[]> {
   if (!ids || ids.length === 0) return [];
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    chunks.push(ids.slice(i, i + 50));
+  }
+
   const resultTracks: TrackItem[] = [];
   let lastChunkErr: unknown = null;
 
-  for (let i = 0; i < ids.length; i += 50) {
-    const chunk = ids.slice(i, i + 50);
-    const joined = chunk.join(',');
-    let detailData: any = null;
-
-    try {
-      const params = new URLSearchParams();
-      params.append('track-ids', joined);
-      detailData = await ymFetch('/tracks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString(),
-      });
-    } catch (postErr) {
-      try {
-        detailData = await ymFetch(`/tracks?track-ids=${encodeURIComponent(joined)}`);
-      } catch (getErr) {
-        lastChunkErr = getErr || postErr;
-      }
-    }
-
-    if (Array.isArray(detailData?.result)) {
-      for (const t of detailData.result) {
-        const parsed = parseTrack(t);
-        if (parsed) resultTracks.push(parsed);
-      }
+  // Process up to 4 chunks in parallel for faster large-playlist / liked-track hydration
+  for (let i = 0; i < chunks.length; i += 4) {
+    const windowChunks = chunks.slice(i, i + 4);
+    const batchResults = await Promise.all(
+      windowChunks.map(async (chunk) => {
+        const joined = chunk.join(',');
+        let detailData: any = null;
+        try {
+          const params = new URLSearchParams();
+          params.append('track-ids', joined);
+          detailData = await ymFetch('/tracks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params.toString(),
+          });
+        } catch (postErr) {
+          try {
+            detailData = await ymFetch(`/tracks?track-ids=${encodeURIComponent(joined)}`);
+          } catch (getErr) {
+            lastChunkErr = getErr || postErr;
+          }
+        }
+        const parsedChunk: TrackItem[] = [];
+        if (Array.isArray(detailData?.result)) {
+          for (const t of detailData.result) {
+            const parsed = parseTrack(t);
+            if (parsed) parsedChunk.push(parsed);
+          }
+        }
+        return parsedChunk;
+      })
+    );
+    for (const batch of batchResults) {
+      resultTracks.push(...batch);
     }
   }
 
@@ -746,142 +945,159 @@ export async function unlikeTrack(trackId: string): Promise<void> {
 }
 
 export async function getLanding(): Promise<LandingData> {
-  const uid = (await ensureUid()) || '0';
-  const personal_playlists: PersonalPlaylist[] = [];
-  const chart_tracks: ChartTrack[] = [];
-  const new_releases: Album[] = [];
+  const uidPromise = ensureUid().then((u) => u || '0');
 
   // 1. Personal playlists from /feed
-  try {
-    const feedData = await ymFetch('/feed');
-    const genPls = feedData.result?.generatedPlaylists || [];
-    for (const item of genPls) {
-      const plType = item.type || '';
-      const p = item.data || item;
-      const kind = p.kind;
-      if (!kind) continue;
-
+  const feedPromise = (async (): Promise<PersonalPlaylist[]> => {
+    const items: PersonalPlaylist[] = [];
+    try {
+      const feedData = await ymFetch('/feed');
+      const genPls = feedData.result?.generatedPlaylists || [];
       const titleMap: Record<string, string> = {
         playlistOfTheDay: 'Плейлист дня',
         recentTracks: 'Премьера',
         neverHeard: 'Дежавю',
         missedLikes: 'Тайник',
       };
-      const title = p.title || titleMap[plType] || 'Персональный микс';
-      const description = p.description || undefined;
-      const track_count = p.trackCount || 0;
-      const cover_uri = p.cover?.uri || p.ogImage || undefined;
-      const owner_login = p.owner?.login || p.owner?.name || uid;
-
       const headerMap: Record<string, string> = {
         playlistOfTheDay: 'ПЛЕЙЛИСТ ДНЯ',
         recentTracks: 'ПРЕМЬЕРА',
         neverHeard: 'ДЕЖАВЮ',
         missedLikes: 'ТАЙНИК',
       };
-      const header = headerMap[plType] || item.header || undefined;
-
-      personal_playlists.push({
-        kind,
-        owner_login,
-        title,
-        description,
-        cover_uri,
-        track_count,
-        header,
-      });
-    }
-  } catch {}
-
-  // 1b. Supplement with /landing3?blocks=personalplaylists (Year Recap / seasonal mixes)
-  try {
-    const landingPpl = await ymFetch('/landing3?blocks=personalplaylists');
-    const blocks = landingPpl.result?.blocks || [];
-    for (const block of blocks) {
-      for (const entity of block?.entities || []) {
-        const d = entity?.data || entity;
-        const p = d?.data || d;
-        const kind = p?.kind;
-        if (!kind || personal_playlists.some((existing) => existing.kind === kind)) {
-          continue;
-        }
-        personal_playlists.push({
+      for (const item of genPls) {
+        const plType = item.type || '';
+        const p = item.data || item;
+        const kind = p.kind;
+        if (!kind) continue;
+        items.push({
           kind,
-          owner_login: p.owner?.login || p.owner?.name || (p.owner?.uid != null ? String(p.owner.uid) : uid),
-          title: p.title || 'Персональный микс',
+          owner_login: p.owner?.login || p.owner?.name || (p.owner?.uid != null ? String(p.owner.uid) : ''),
+          title: p.title || titleMap[plType] || 'Персональный микс',
           description: p.description || undefined,
           cover_uri: p.cover?.uri || p.ogImage || undefined,
           track_count: p.trackCount || 0,
-          header: d.header || undefined,
+          header: headerMap[plType] || item.header || undefined,
         });
       }
-    }
-  } catch {}
+    } catch {}
+    return items;
+  })();
 
-  // 2. Chart top-100 from /landing3/chart
-  try {
-    const chartData = await ymFetch('/landing3/chart');
-    const tracksArr = chartData.result?.chart?.tracks || chartData.result?.tracks || [];
-    for (let idx = 0; idx < tracksArr.length; idx++) {
-      const item = tracksArr[idx];
-      const trackVal = item.track || item;
-      const trackDto = parseTrack(trackVal);
-      if (trackDto) {
-        const chartMeta = item.chart || item.chartProgress;
-        const position = chartMeta?.position || idx + 1;
-        const progress = chartMeta?.progress;
-        const shift = chartMeta?.shift;
-        chart_tracks.push({
-          track: trackDto,
-          position,
-          progress,
-          shift,
-        });
-      }
-    }
-  } catch {}
-
-  // 3. New releases from /landing3/new-releases
-  try {
-    const releasesData = await ymFetch('/landing3/new-releases');
-    const newReleasesArr = releasesData.result?.newReleases || [];
-    const missingIds: string[] = [];
-
-    for (const item of newReleasesArr) {
-      if (typeof item === 'number' || typeof item === 'string') {
-        missingIds.push(String(item));
-      } else if (item && typeof item === 'object' && item.id) {
-        new_releases.push({
-          id: String(item.id),
-          title: item.title || 'Новый релиз',
-          year: item.year,
-          cover_uri: item.coverUri || item.ogImage,
-          artist_name: item.artists?.[0]?.name,
-          artist_id: item.artists?.[0]?.id != null ? String(item.artists[0].id) : undefined,
-          track_count: item.trackCount,
-        });
-      }
-    }
-
-    if (missingIds.length > 0 && new_releases.length === 0) {
-      const idsQuery = missingIds.slice(0, 20).join(',');
-      const albumsData = await ymFetch(`/albums?album-ids=${encodeURIComponent(idsQuery)}`);
-      const albumsList = Array.isArray(albumsData.result) ? albumsData.result : [];
-      for (const alb of albumsList) {
-        if (alb?.id) {
-          new_releases.push({
-            id: String(alb.id),
-            title: alb.title || 'Новый релиз',
-            year: alb.year,
-            cover_uri: alb.coverUri || alb.ogImage,
-            artist_name: alb.artists?.[0]?.name,
-            artist_id: alb.artists?.[0]?.id != null ? String(alb.artists[0].id) : undefined,
-            track_count: alb.trackCount,
+  // 1b. Supplement with /landing3?blocks=personalplaylists
+  const landingPplPromise = (async (): Promise<PersonalPlaylist[]> => {
+    const items: PersonalPlaylist[] = [];
+    try {
+      const landingPpl = await ymFetch('/landing3?blocks=personalplaylists');
+      const blocks = landingPpl.result?.blocks || [];
+      for (const block of blocks) {
+        for (const entity of block?.entities || []) {
+          const d = entity?.data || entity;
+          const p = d?.data || d;
+          const kind = p?.kind;
+          if (!kind) continue;
+          items.push({
+            kind,
+            owner_login: p.owner?.login || p.owner?.name || (p.owner?.uid != null ? String(p.owner.uid) : ''),
+            title: p.title || 'Персональный микс',
+            description: p.description || undefined,
+            cover_uri: p.cover?.uri || p.ogImage || undefined,
+            track_count: p.trackCount || 0,
+            header: d.header || undefined,
           });
         }
       }
+    } catch {}
+    return items;
+  })();
+
+  // 2. Chart top-100 from /landing3/chart
+  const chartPromise = (async (): Promise<ChartTrack[]> => {
+    const chart_tracks: ChartTrack[] = [];
+    try {
+      const chartData = await ymFetch('/landing3/chart');
+      const tracksArr = chartData.result?.chart?.tracks || chartData.result?.tracks || [];
+      for (let idx = 0; idx < tracksArr.length; idx++) {
+        const item = tracksArr[idx];
+        const trackVal = item.track || item;
+        const trackDto = parseTrack(trackVal);
+        if (trackDto) {
+          const chartMeta = item.chart || item.chartProgress;
+          chart_tracks.push({
+            track: trackDto,
+            position: chartMeta?.position || idx + 1,
+            progress: chartMeta?.progress,
+            shift: chartMeta?.shift,
+          });
+        }
+      }
+    } catch {}
+    return chart_tracks;
+  })();
+
+  // 3. New releases from /landing3/new-releases
+  const releasesPromise = (async (): Promise<Album[]> => {
+    const new_releases: Album[] = [];
+    try {
+      const releasesData = await ymFetch('/landing3/new-releases');
+      const newReleasesArr = releasesData.result?.newReleases || [];
+      const missingIds: string[] = [];
+
+      for (const item of newReleasesArr) {
+        if (typeof item === 'number' || typeof item === 'string') {
+          missingIds.push(String(item));
+        } else if (item && typeof item === 'object' && item.id) {
+          new_releases.push({
+            id: String(item.id),
+            title: item.title || 'Новый релиз',
+            year: item.year,
+            cover_uri: item.coverUri || item.ogImage,
+            artist_name: item.artists?.[0]?.name,
+            artist_id: item.artists?.[0]?.id != null ? String(item.artists[0].id) : undefined,
+            track_count: item.trackCount,
+          });
+        }
+      }
+
+      if (missingIds.length > 0 && new_releases.length === 0) {
+        const idsQuery = missingIds.slice(0, 20).join(',');
+        const albumsData = await ymFetch(`/albums?album-ids=${encodeURIComponent(idsQuery)}`);
+        const albumsList = Array.isArray(albumsData.result) ? albumsData.result : [];
+        for (const alb of albumsList) {
+          if (alb?.id) {
+            new_releases.push({
+              id: String(alb.id),
+              title: alb.title || 'Новый релиз',
+              year: alb.year,
+              cover_uri: alb.coverUri || alb.ogImage,
+              artist_name: alb.artists?.[0]?.name,
+              artist_id: alb.artists?.[0]?.id != null ? String(alb.artists[0].id) : undefined,
+              track_count: alb.trackCount,
+            });
+          }
+        }
+      }
+    } catch {}
+    return new_releases;
+  })();
+
+  const [uid, feedPls, extraPls, chart_tracks, new_releases] = await Promise.all([
+    uidPromise,
+    feedPromise,
+    landingPplPromise,
+    chartPromise,
+    releasesPromise,
+  ]);
+
+  const personal_playlists: PersonalPlaylist[] = feedPls.map((pl) => ({
+    ...pl,
+    owner_login: pl.owner_login || uid,
+  }));
+  for (const pl of extraPls) {
+    if (!personal_playlists.some((existing) => existing.kind === pl.kind)) {
+      personal_playlists.push({ ...pl, owner_login: pl.owner_login || uid });
     }
-  } catch {}
+  }
 
   return {
     personal_playlists,
@@ -919,7 +1135,12 @@ export async function getPlaylistTracks(kind: number, owner?: string): Promise<T
 
 export async function startEntityWave(entityType: string, entityId: string): Promise<RotorStation> {
   const stationId = `${entityType}:${entityId}`;
-  return getStationTracks(stationId);
+  try {
+    return await startRotorSession(stationId, [stationId]);
+  } catch (err) {
+    console.warn(`[startEntityWave] Rotor session failed for ${stationId}, falling back:`, err);
+    return getStationTracksLegacy(stationId);
+  }
 }
 
 export async function searchMusic(query: string): Promise<SearchResults> {
@@ -980,19 +1201,20 @@ export async function startCustomWave(options: CustomWaveOptions): Promise<Rotor
     stationId = `activity:${options.activity}`;
   }
 
-  // Map language to Yandex Rotor schema values ('russian', 'not-russian', 'without-words', 'any')
-  let mappedLanguage = 'any';
-  if (options.language) {
-    if (options.language === 'english' || options.language === 'not-russian') {
-      mappedLanguage = 'not-russian';
-    } else if (options.language === 'instrumental' || options.language === 'without-words') {
-      mappedLanguage = 'without-words';
-    } else if (options.language === 'russian') {
-      mappedLanguage = 'russian';
+  const seeds = buildWaveSeeds(stationId, options);
+  try {
+    return await startRotorSession(stationId, seeds);
+  } catch (err) {
+    if (stationId.startsWith('activity:') && seeds.length > 1) {
+      try {
+        return await startRotorSession(stationId, [stationId]);
+      } catch {}
     }
+    console.warn(`[startCustomWave] Rotor session failed for ${stationId}, falling back to legacy:`, err);
   }
 
-  // Both user:onyourwave and activity:* stations support restrictions2 settings
+  // Fallback: legacy settings3 + /rotor/station/{id}/tracks
+  const mappedLanguage = mapWaveLanguage(options.language) || 'any';
   if (options.mood || options.character || options.language) {
     try {
       await ymFetch(`/rotor/station/${encodeURIComponent(stationId)}/settings3`, {
@@ -1010,7 +1232,7 @@ export async function startCustomWave(options: CustomWaveOptions): Promise<Rotor
     }
   }
 
-  return getStationTracks(stationId);
+  return getStationTracksLegacy(stationId);
 }
 
 export async function setAudioQuality(quality: string): Promise<void> {

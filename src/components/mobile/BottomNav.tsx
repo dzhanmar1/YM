@@ -1,6 +1,7 @@
 import React from 'react';
 import { Radio, Search, Library } from 'lucide-react';
 import { triggerHaptic } from '../../utils/haptics';
+import { useNavigationStore } from '../../store/navigationStore';
 
 export type MobileTab = 'landing' | 'collection' | 'search';
 
@@ -16,6 +17,7 @@ const TABS: Array<{ id: MobileTab; label: string; icon: typeof Radio }> = [
 ];
 
 export function BottomNav({ currentTab, onSelectTab }: BottomNavProps) {
+  const activeStackLen = useNavigationStore((s) => s.stack.length);
   const activeIndex = Math.max(
     0,
     TABS.findIndex((t) => t.id === currentTab)
@@ -50,6 +52,10 @@ export function BottomNav({ currentTab, onSelectTab }: BottomNavProps) {
               type="button"
               onClick={() => {
                 if (tab.id !== currentTab) {
+                  triggerHaptic('selection');
+                } else if (activeStackLen > 0) {
+                  triggerHaptic('light');
+                } else {
                   triggerHaptic('selection');
                 }
                 onSelectTab(tab.id);
