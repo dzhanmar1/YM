@@ -11,13 +11,33 @@ import { formatCoverUrl, type TrackItem } from '../types';
 
 import { audioVisualizer } from '../utils/audioVisualizer';
 import { registerAudioBridge } from '../utils/audioBridge';
+import {
+  isNativeAndroidApp,
+  syncAndroidNativeMedia,
+  stopAndroidNativeMedia,
+  subscribeAndroidMediaActions,
+  type AndroidMediaAction,
+} from '../utils/androidBridge';
 
-function isMobileOrIOS(): boolean {
+function isAndroid(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android/i.test(navigator.userAgent);
+}
+
+function isIOS(): boolean {
   if (typeof navigator === 'undefined') return false;
   return (
-    /iPad|iPhone|iPod|Android/i.test(navigator.userAgent) ||
+    /iPad|iPhone|iPod/i.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   );
+}
+
+function isMobileOrIOS(): boolean {
+  return isAndroid() || isIOS();
+}
+
+function isDesktopTauri(): boolean {
+  return isTauri() && !isMobileOrIOS();
 }
 
 function isEqNonFlat(enabled: boolean, preAmp: number, bands: number[]): boolean {
@@ -63,6 +83,21 @@ export function AudioEngine() {
   const [miniVisible, setMiniVisible] = useState(false);
   const miniVisibleRef = useRef(false);
 
+  // Read-only captureStream AudioContext/Analyser for Android live visualizer without intercepting native audio output
+  const captureCtxRef = useRef<AudioContext | null>(null);
+  const captureSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const captureAnalyserRef = useRef<AnalyserNode | null>(null);
+  const captureElementRef = useRef<HTMLAudioElement | null>(null);
+
+  // Strict stale-event & anti-cascade guards
+  const expectedSrcRef = useRef<string | null>(null);
+  const expectedTrackIdRef = useRef<string | null>(null);
+  const switchGenerationRef = useRef(0);
+  const endedHandledKeyRef = useRef<string | null>(null);
+  const isAdvancingRef = useRef(false);
+  const errorRetrySrcRef = useRef<{ src: string; count: number }>({ src: '', count: 0 });
+  const consecutiveErrorRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+
   const crossfadingRef = useRef(false);
   const crossfadeCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const crossfadePromotedUrlRef = useRef<string | null>(null);
@@ -82,6 +117,7 @@ export function AudioEngine() {
   const rebindGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stallCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scheduleRouteRecoveryRef = useRef<((reason?: string) => void) | null>(null);
+  const registerMediaSessionHandlersRef = useRef<() => void>(() => {});
 
   const listenSessionRef = useRef<{
     trackId: string | null;
@@ -167,6 +203,7 @@ export function AudioEngine() {
   const currentTrackRef = useRef(currentTrack);
   useEffect(() => {
     currentTrackRef.current = currentTrack;
+    expectedTrackIdRef.current = currentTrack?.id ?? null;
   }, [currentTrack]);
 
   const cancelOngoingCrossfade = useCallback(() => {
@@ -221,11 +258,95 @@ export function AudioEngine() {
       });
     } catch {}
 
-    if (isTauri()) {
+    if (isDesktopTauri()) {
       const tooltipText = `${track.title} — ${track.artists.join(', ')}`;
       invoke('cmd_update_tray_tooltip', { tooltip: tooltipText }).catch(() => {});
     }
   }, []);
+
+  const teardownCaptureVisualizer = useCallback(() => {
+    audioVisualizer.setCaptureAnalyser(null);
+    if (captureSourceRef.current) {
+      try {
+        captureSourceRef.current.disconnect();
+      } catch {}
+      captureSourceRef.current = null;
+    }
+    if (captureAnalyserRef.current) {
+      try {
+        captureAnalyserRef.current.disconnect();
+      } catch {}
+      captureAnalyserRef.current = null;
+    }
+    captureElementRef.current = null;
+    if (captureCtxRef.current) {
+      const ctxToClose = captureCtxRef.current;
+      captureCtxRef.current = null;
+      ctxToClose.close().catch(() => {});
+    }
+  }, []);
+
+  const setupCaptureVisualizer = useCallback(
+    (targetEl?: HTMLAudioElement | null) => {
+      if (!isAndroid() || isGraphInitialized.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!usePlayerStore.getState().isPlaying) return;
+
+      const el = targetEl || getActiveAudio();
+      if (!el || el.paused || el.readyState < 2) return;
+
+      if (
+        captureCtxRef.current &&
+        captureAnalyserRef.current &&
+        captureElementRef.current === el &&
+        (captureCtxRef.current.state as string) !== 'closed'
+      ) {
+        if ((captureCtxRef.current.state as string) === 'suspended') {
+          captureCtxRef.current.resume().catch(() => {});
+        }
+        return;
+      }
+
+      const captureFn = (el as any).captureStream || (el as any).mozCaptureStream;
+      if (typeof captureFn !== 'function') return;
+
+      const AudioContextClass =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextClass) return;
+
+      teardownCaptureVisualizer();
+
+      try {
+        const stream: MediaStream | null = captureFn.call(el);
+        if (!stream || stream.getAudioTracks().length === 0) return;
+
+        const ctx = new AudioContextClass({ latencyHint: 'playback' });
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.42;
+        analyser.minDecibels = -85;
+        analyser.maxDecibels = -16;
+
+        // Read-only tap: intentionally NOT connected to ctx.destination so native <audio> owns OS background playback
+        source.connect(analyser);
+
+        captureCtxRef.current = ctx;
+        captureSourceRef.current = source;
+        captureAnalyserRef.current = analyser;
+        captureElementRef.current = el;
+
+        audioVisualizer.setCaptureAnalyser(analyser);
+        if ((ctx.state as string) === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      } catch {
+        teardownCaptureVisualizer();
+      }
+    },
+    [getActiveAudio, teardownCaptureVisualizer]
+  );
 
   const initAudioGraph = useCallback(() => {
     const audio0 = audioRef.current;
@@ -238,9 +359,14 @@ export function AudioEngine() {
     const needsNorm = winState.normalizeVolume;
     const needsCrossfade = winState.crossfadeSeconds > 0;
 
-    // On mobile/iOS, keep native <audio> playback unless user enables EQ, Normalization, or Crossfade
-    // (HTMLAudioElement.volume is read-only on iOS Safari, so Web Audio GainNodes are required for smooth crossfade).
-    if (isMobileOrIOS() && !needsEq && !needsNorm && !needsCrossfade) {
+    // On Android: NEVER attach Web Audio createMediaElementSource unless user explicitly enables non-flat EQ or Normalization.
+    // Android Chrome suspends/kills Web Audio AudioContext when screen locks, stopping background music!
+    if (isAndroid() && !needsEq && !needsNorm) {
+      return;
+    }
+
+    // On iOS: keep native <audio> unless user enables EQ, Normalization, or foreground Crossfade.
+    if (isIOS() && !needsEq && !needsNorm && !needsCrossfade) {
       return;
     }
 
@@ -248,6 +374,9 @@ export function AudioEngine() {
       const AudioContextClass =
         window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioContextClass) return;
+
+      // Full Web Audio graph replaces any read-only captureStream tap
+      teardownCaptureVisualizer();
 
       const ctx = new AudioContextClass({ latencyHint: 'playback' });
       audioCtxRef.current = ctx;
@@ -267,7 +396,10 @@ export function AudioEngine() {
               usePlayerStore.getState().isPlaying
             ) {
               cur.resume().catch(() => {});
-              scheduleRouteRecoveryRef.current?.('audioctx-interrupted');
+              // Never tear down / reload <audio> while screen is off
+              if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                scheduleRouteRecoveryRef.current?.('audioctx-interrupted');
+              }
             }
           }, 420);
         } else if (st === 'running' && usePlayerStore.getState().isPlaying) {
@@ -385,13 +517,100 @@ export function AudioEngine() {
     } catch (err) {
       console.warn('Web Audio API audio graph initialization failed:', err);
     }
-  }, []);
+  }, [teardownCaptureVisualizer]);
 
   const playPromiseRef = useRef<Promise<void> | null>(null);
   const isSwitchingTrackRef = useRef(false);
   const switchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const routeRecoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const emitStateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const beginTrackSwitchGuard = useCallback((targetUrl?: string) => {
+    switchGenerationRef.current += 1;
+    isSwitchingTrackRef.current = true;
+    endedHandledKeyRef.current = null;
+    if (targetUrl) {
+      expectedSrcRef.current = resolveHref(targetUrl);
+    }
+    expectedTrackIdRef.current = usePlayerStore.getState().currentTrack?.id ?? null;
+    if (stallCheckTimerRef.current) {
+      clearTimeout(stallCheckTimerRef.current);
+      stallCheckTimerRef.current = null;
+    }
+    if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+    // Extended 1200ms fallback guard; cleared early when loadedmetadata/canplay/playing arrives for matching src
+    switchTimerRef.current = setTimeout(() => {
+      isSwitchingTrackRef.current = false;
+      switchTimerRef.current = null;
+    }, 1200);
+  }, []);
+
+  const clearTrackSwitchGuardIfReady = useCallback((audio: HTMLAudioElement) => {
+    if (!isSwitchingTrackRef.current) return;
+    const currentHref = resolveHref(audio.currentSrc || audio.src || '');
+    if (expectedSrcRef.current && currentHref && currentHref !== expectedSrcRef.current) {
+      return;
+    }
+    isSwitchingTrackRef.current = false;
+    if (switchTimerRef.current) {
+      clearTimeout(switchTimerRef.current);
+      switchTimerRef.current = null;
+    }
+  }, []);
+
+  const syncMediaSessionPositionState = useCallback(() => {
+    if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
+    const audio = getActiveAudio();
+    const st = usePlayerStore.getState();
+    const dur =
+      audio && Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : st.duration > 0 && Number.isFinite(st.duration)
+        ? st.duration
+        : st.currentTrack?.duration_ms
+        ? st.currentTrack.duration_ms / 1000
+        : 0;
+    const rawCur =
+      audio && Number.isFinite(audio.currentTime) ? audio.currentTime : st.currentTime;
+
+    if (dur > 0 && Number.isFinite(dur) && Number.isFinite(rawCur) && rawCur >= 0) {
+      const clampedPos = Math.min(rawCur, dur);
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: dur,
+          playbackRate: 1.0,
+          position: clampedPos,
+        });
+      } catch {}
+    }
+  }, [getActiveAudio]);
+
+  const syncAndroidNativeNow = useCallback(() => {
+    if (!isNativeAndroidApp()) return;
+    const st = usePlayerStore.getState();
+    const track = st.currentTrack;
+    if (!track) {
+      stopAndroidNativeMedia();
+      return;
+    }
+    const audio = getActiveAudio();
+    const posSec =
+      audio && Number.isFinite(audio.currentTime) ? audio.currentTime : st.currentTime || 0;
+    const durSec =
+      (audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : st.duration) ||
+      (track.duration_ms ? track.duration_ms / 1000 : 0);
+
+    syncAndroidNativeMedia({
+      title: track.title || 'YM',
+      artist: track.artists?.join(', ') || 'Yandex Music',
+      album: track.album_title || '',
+      coverUrl: track.cover_uri ? formatCoverUrl(track.cover_uri, '400x400') : '',
+      isPlaying: st.isPlaying,
+      isLiked: st.likedIds.has(track.id),
+      positionMs: Math.max(0, Math.round(posSec * 1000)),
+      durationMs: Math.max(0, Math.round(durSec * 1000)),
+    });
+  }, [getActiveAudio]);
 
   const resumeAudioContextIfNeeded = useCallback((ctx: AudioContext | null) => {
     if (!ctx) return;
@@ -401,10 +620,11 @@ export function AudioEngine() {
     }
   }, []);
 
-  // Instant zero-latency swap to standby deck if next track is already prebuffered there
+  // Instant zero-latency swap to standby deck if next track is already prebuffered there (Desktop only;
+  // on iOS/Android we reuse the active <audio> element so OS AudioFocus & Lock Screen Now Playing never drop!)
   const trySwapToPrebufferedDeck = useCallback(
     (targetUrl: string): boolean => {
-      if (crossfadingRef.current || isRebindingRef.current) return false;
+      if (isMobileOrIOS() || crossfadingRef.current || isRebindingRef.current) return false;
       const pb = prebufferedDeckRef.current;
       if (!pb) return false;
 
@@ -418,27 +638,19 @@ export function AudioEngine() {
       if (!standbyEl || standbyEl.src !== resolvedTarget || standbyEl.readyState < 1) return false;
 
       try {
-        isSwitchingTrackRef.current = true;
-        if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
-        switchTimerRef.current = setTimeout(() => {
-          isSwitchingTrackRef.current = false;
-          switchTimerRef.current = null;
-        }, 320);
-
-        if (oldEl && !oldEl.paused) {
-          oldEl.pause();
-        }
-        if (oldEl) {
-          try {
-            oldEl.currentTime = 0;
-          } catch {}
-        }
+        beginTrackSwitchGuard(targetUrl);
 
         activeDeckRef.current = standbyDeck;
         prebufferedDeckRef.current = null;
         promotedPrebufferUrlRef.current = targetUrl;
 
         assertPlaybackAudioSession();
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'playing';
+          } catch {}
+        }
+
         const st = usePlayerStore.getState();
         const ctx = audioCtxRef.current;
         if (isGraphInitialized.current && ctx) {
@@ -475,25 +687,41 @@ export function AudioEngine() {
         }
         setIsLoading(standbyEl.readyState < 3);
 
+        // Start new deck BEFORE pausing old deck so both decks are never paused simultaneously
         const p = standbyEl.play();
         playPromiseRef.current = p;
-        p.catch((err) => {
-          if (err?.name !== 'AbortError') {
-            console.warn('Instant prebuffer swap play failed:', err);
+        p.then(() => {
+          if (oldEl && !oldEl.paused) {
+            oldEl.pause();
           }
-        }).finally(() => {
-          if (playPromiseRef.current === p) playPromiseRef.current = null;
-        });
+          if (oldEl) {
+            try {
+              oldEl.currentTime = 0;
+            } catch {}
+          }
+        })
+          .catch((err) => {
+            if (oldEl && !oldEl.paused) {
+              oldEl.pause();
+            }
+            if (err?.name !== 'AbortError') {
+              console.warn('Instant prebuffer swap play failed:', err);
+            }
+          })
+          .finally(() => {
+            if (playPromiseRef.current === p) playPromiseRef.current = null;
+          });
 
         return true;
       } catch {
         return false;
       }
     },
-    [resumeAudioContextIfNeeded, setDuration, setIsLoading]
+    [beginTrackSwitchGuard, resumeAudioContextIfNeeded, setDuration, setIsLoading]
   );
 
-  // Rock-solid iOS/mobile CoreAudio route rebind (swaps to clean standby deck + load() + seek + play)
+  // Mobile audio route recovery — gentle single-element reload on Android (never clears src='' or pauses when screen off),
+  // and CoreAudio Bluetooth sink rebind on iOS without leaving both decks paused or clearing MediaSession.
   const rebindAudioOutput = useCallback(
     (options?: { force?: boolean; syncGesture?: boolean; reason?: string }) => {
       const st = usePlayerStore.getState();
@@ -518,6 +746,16 @@ export function AudioEngine() {
 
       if (!st.isPlaying && !options?.force) return;
 
+      // Never tear down or reload <audio> while screen is off unless explicitly triggered by a user gesture
+      if (
+        isMobileOrIOS() &&
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'visible' &&
+        !options?.syncGesture
+      ) {
+        return;
+      }
+
       const oldDeck = activeDeckRef.current;
       const oldEl = oldDeck === 0 ? audioRef.current : secondaryAudioRef.current;
       const srcUrl = oldEl?.currentSrc || oldEl?.src || st.streamUrl;
@@ -526,7 +764,7 @@ export function AudioEngine() {
       oldEl.muted = false;
       oldEl.volume = isGraphInitialized.current ? 1.0 : (st.isMuted ? 0 : st.volume);
 
-      // On Desktop, resume context and ensure playing without disruptive deck reload unless stalled/empty
+      // On Desktop, resume context and ensure playing without disruptive deck reload
       if (!isMobileOrIOS()) {
         if (oldEl.paused && (st.isPlaying || options?.force)) {
           const p = oldEl.play();
@@ -540,14 +778,14 @@ export function AudioEngine() {
 
       // Mobile / iOS PWA: debounce & guard against rapid rebind loops
       const now = Date.now();
-      const minCooldown = options?.force ? 350 : 1400;
+      const minCooldown = options?.force ? 500 : 2200;
       if (isRebindingRef.current || now - lastRebindAtRef.current < minCooldown) {
         return;
       }
 
       lastRebindAtRef.current = now;
       isRebindingRef.current = true;
-      isSwitchingTrackRef.current = true;
+      beginTrackSwitchGuard(srcUrl);
       cancelOngoingCrossfade();
 
       const resumeAt =
@@ -555,10 +793,18 @@ export function AudioEngine() {
           ? oldEl.currentTime
           : st.currentTime || 0;
 
-      const newDeck: 0 | 1 = oldDeck === 0 ? 1 : 0;
+      // Reuse the SAME active <audio> element on Android (and on iOS when no BT route change occurred)
+      // so Android AudioFocus & iOS AVAudioSession Lock Screen Now Playing never detach!
+      const shouldSwapDeckOnIOS =
+        isIOS() &&
+        (options?.reason === 'wireless-change' ||
+          options?.reason === 'devicechange' ||
+          options?.reason === 'audioctx-interrupted');
+
+      const newDeck: 0 | 1 = shouldSwapDeckOnIOS ? (oldDeck === 0 ? 1 : 0) : oldDeck;
       const newEl = newDeck === 0 ? audioRef.current : secondaryAudioRef.current;
       const targetEl = newEl || oldEl;
-      const didSwap = Boolean(newEl && newEl !== oldEl);
+      const didSwap = Boolean(shouldSwapDeckOnIOS && newEl && newEl !== oldEl);
 
       if (didSwap) {
         prebufferedDeckRef.current = null;
@@ -566,7 +812,11 @@ export function AudioEngine() {
       }
 
       try {
-        oldEl.pause();
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'playing';
+          } catch {}
+        }
 
         if (isGraphInitialized.current && ctx) {
           const t = ctx.currentTime;
@@ -590,9 +840,10 @@ export function AudioEngine() {
           targetEl.volume = st.isMuted ? 0 : st.volume;
         }
 
-        // Fresh load() on the clean standby deck forces iOS CoreAudio to rebind to active Bluetooth A2DP sink
         targetEl.preload = 'auto';
-        targetEl.src = srcUrl;
+        if (didSwap || resolveHref(targetEl.src || '') !== resolveHref(srcUrl)) {
+          targetEl.src = srcUrl;
+        }
         targetEl.load();
 
         const applyResumeSeek = () => {
@@ -622,28 +873,22 @@ export function AudioEngine() {
           applyResumeSeek();
           fadeIn(0.12);
           routeChangeDetectedAtRef.current = 0;
+          // Only pause the old deck AFTER the new deck has actively started playing
+          if (didSwap && !oldEl.paused) {
+            oldEl.pause();
+          }
         })
           .catch((err) => {
+            if (didSwap && !oldEl.paused) {
+              oldEl.pause();
+            }
             if (err?.name !== 'AbortError') {
-              console.warn('iOS audio route rebind play failed:', err);
+              console.warn('Mobile audio route rebind play failed:', err);
             }
           })
           .finally(() => {
             if (playPromiseRef.current === p) playPromiseRef.current = null;
           });
-
-        // Release stale AVPlayer / CoreAudio sink on the old deck so iOS cleans up dead BT route
-        if (didSwap) {
-          window.setTimeout(() => {
-            if (activeDeckRef.current === newDeck && !prebufferedDeckRef.current) {
-              try {
-                oldEl.pause();
-                oldEl.removeAttribute('src');
-                oldEl.load();
-              } catch {}
-            }
-          }, 180);
-        }
       } catch (err) {
         console.warn('rebindAudioOutput error:', err);
       }
@@ -651,14 +896,13 @@ export function AudioEngine() {
       if (rebindGuardTimerRef.current) clearTimeout(rebindGuardTimerRef.current);
       rebindGuardTimerRef.current = setTimeout(() => {
         isRebindingRef.current = false;
-        isSwitchingTrackRef.current = false;
         rebindGuardTimerRef.current = null;
-      }, 480);
+      }, 650);
     },
-    [cancelOngoingCrossfade, fadeIn, resumeAudioContextIfNeeded]
+    [beginTrackSwitchGuard, cancelOngoingCrossfade, fadeIn, resumeAudioContextIfNeeded]
   );
 
-  // Synchronous resume inside user gesture (critical on iOS Safari after BT route changes or Pause -> Play)
+  // Synchronous resume inside user gesture (critical on iOS Safari & Android PWA after pause/route change)
   const resumeAudioSync = useCallback(() => {
     assertPlaybackAudioSession();
     const ctx = audioCtxRef.current;
@@ -669,16 +913,20 @@ export function AudioEngine() {
 
     const st = usePlayerStore.getState();
     const now = Date.now();
-    if (isMobileOrIOS()) {
+    if (isIOS()) {
       const recentRouteChange =
         routeChangeDetectedAtRef.current > 0 && now - routeChangeDetectedAtRef.current < 30_000;
-      const quickPauseResume =
-        lastPausedAtRef.current > 0 && now - lastPausedAtRef.current < 12_000;
       const longPauseResume =
         lastPausedAtRef.current > 0 && now - lastPausedAtRef.current > 45_000;
       const ctxNotRunning = Boolean(ctx && (ctx.state as string) !== 'running');
 
-      if (el.readyState < 2 || recentRouteChange || quickPauseResume || longPauseResume || ctxNotRunning) {
+      if (el.readyState < 2 || recentRouteChange || longPauseResume || ctxNotRunning) {
+        rebindAudioOutput({ force: true, syncGesture: true, reason: recentRouteChange ? 'wireless-change' : 'manual-resume' });
+        return;
+      }
+    } else if (isAndroid()) {
+      const ctxNotRunning = Boolean(ctx && (ctx.state as string) !== 'running');
+      if (el.readyState < 2 || Boolean(el.error) || ctxNotRunning) {
         rebindAudioOutput({ force: true, syncGesture: true, reason: 'manual-resume' });
         return;
       }
@@ -686,6 +934,11 @@ export function AudioEngine() {
 
     el.muted = false;
     el.volume = isGraphInitialized.current ? 1.0 : (st.isMuted ? 0 : st.volume);
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'playing';
+      } catch {}
+    }
     if (el.paused) {
       const p = el.play();
       playPromiseRef.current = p;
@@ -737,17 +990,21 @@ export function AudioEngine() {
         const el = getActiveAudio();
         if (!el) return;
         try {
-          isSwitchingTrackRef.current = true;
-          if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
-          switchTimerRef.current = setTimeout(() => {
-            isSwitchingTrackRef.current = false;
-            switchTimerRef.current = null;
-          }, 350);
+          beginTrackSwitchGuard(url);
           assertPlaybackAudioSession();
+          if ('mediaSession' in navigator) {
+            try {
+              navigator.mediaSession.playbackState = 'playing';
+            } catch {}
+          }
           const resolved = resolveHref(url);
           if (el.src !== resolved) {
             el.preload = 'auto';
             el.src = url;
+          } else if (!hasStartSeek && (el.ended || el.currentTime > 0.2)) {
+            try {
+              el.currentTime = 0;
+            } catch {}
           }
           const applyStartSeek = () => {
             if (!hasStartSeek) return;
@@ -839,15 +1096,34 @@ export function AudioEngine() {
       if (!st.isPlaying) return;
       resumeAudioContextIfNeeded(ctx);
 
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'playing';
+          if (currentTrackRef.current && !navigator.mediaSession.metadata) {
+            applyMediaSessionMetadata(currentTrackRef.current);
+          }
+          syncMediaSessionPositionState();
+          registerMediaSessionHandlersRef.current();
+        } catch {}
+      }
+      syncAndroidNativeNow();
+
       const el = getActiveAudio();
       if (!el || !el.src) return;
       el.muted = false;
+
+      if (isAndroid() && !isGraphInitialized.current && document.visibilityState === 'visible') {
+        setupCaptureVisualizer(el);
+      }
 
       if (isMobileOrIOS()) {
         const recentRouteChange =
           routeChangeDetectedAtRef.current > 0 && Date.now() - routeChangeDetectedAtRef.current < 15_000;
         const ctxNotRunning = Boolean(ctx && (ctx.state as string) !== 'running');
-        if (el.paused || el.readyState < 2 || ctxNotRunning || recentRouteChange) {
+        if (el.paused && el.readyState >= 2 && !ctxNotRunning && !recentRouteChange) {
+          // Gentle resume without reloading stream
+          el.play().catch(() => {});
+        } else if (el.readyState < 2 || ctxNotRunning || recentRouteChange) {
           scheduleRouteRecovery(reason);
         }
       }
@@ -864,6 +1140,29 @@ export function AudioEngine() {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         handleForegroundReturn('visibilitychange');
+      } else {
+        // Screen off / backgrounded: tear down read-only Android captureStream analyser to save battery
+        // and cancel any foreground stall watchdog so background native playback is NEVER interrupted!
+        teardownCaptureVisualizer();
+        if (stallCheckTimerRef.current) {
+          clearTimeout(stallCheckTimerRef.current);
+          stallCheckTimerRef.current = null;
+        }
+        const st = usePlayerStore.getState();
+        if (st.isPlaying) {
+          assertPlaybackAudioSession();
+          if ('mediaSession' in navigator) {
+            try {
+              navigator.mediaSession.playbackState = 'playing';
+              if (currentTrackRef.current) {
+                applyMediaSessionMetadata(currentTrackRef.current);
+              }
+              syncMediaSessionPositionState();
+              registerMediaSessionHandlersRef.current();
+            } catch {}
+          }
+          syncAndroidNativeNow();
+        }
       }
     };
     const handlePageShow = () => handleForegroundReturn('pageshow');
@@ -880,6 +1179,10 @@ export function AudioEngine() {
 
     return () => {
       scheduleRouteRecoveryRef.current = null;
+      teardownCaptureVisualizer();
+      if (isNativeAndroidApp()) {
+        stopAndroidNativeMedia();
+      }
       registerAudioBridge({
         playUrlSync: null,
         resumeAudioSync: null,
@@ -917,20 +1220,40 @@ export function AudioEngine() {
       }
     };
   }, [
+    applyMediaSessionMetadata,
+    beginTrackSwitchGuard,
     cancelOngoingCrossfade,
     getActiveAudio,
     initAudioGraph,
     rebindAudioOutput,
     resumeAudioContextIfNeeded,
     resumeAudioSync,
+    setupCaptureVisualizer,
+    syncAndroidNativeNow,
+    syncMediaSessionPositionState,
+    teardownCaptureVisualizer,
     trySwapToPrebufferedDeck,
   ]);
+
+  // 1b. Sync visualizer playback state + Android read-only captureStream tap
+  useEffect(() => {
+    audioVisualizer.setPlaybackState(isPlaying, currentTrack?.id ?? null);
+    if (isAndroid() && !isGraphInitialized.current) {
+      if (isPlaying && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+        setupCaptureVisualizer();
+      } else {
+        teardownCaptureVisualizer();
+      }
+    }
+  }, [isPlaying, currentTrack?.id, setupCaptureVisualizer, teardownCaptureVisualizer]);
 
   // 2. Synchronize Equalizer Filter Gains, Pre-Amp, Normalization Compressor, Crossfade Graph & Dynamic Bypass
   useEffect(() => {
     const needsEq = isEqNonFlat(eqEnabled, preAmp, bands);
     const needsCrossfade = crossfadeSeconds > 0;
-    if ((needsEq || normalizeVolume || needsCrossfade) && !isGraphInitialized.current) {
+    // Never force AudioContext on Android for crossfade alone (screen-off suspends Web Audio on Android Chrome)
+    const shouldInitGraph = needsEq || normalizeVolume || (!isAndroid() && needsCrossfade);
+    if (shouldInitGraph && !isGraphInitialized.current) {
       initAudioGraph();
     }
 
@@ -1020,7 +1343,7 @@ export function AudioEngine() {
       }
 
       cancelOngoingCrossfade();
-      isSwitchingTrackRef.current = true;
+      beginTrackSwitchGuard(streamUrl);
       assertPlaybackAudioSession();
 
       const resolvedTarget = resolveHref(streamUrl);
@@ -1035,6 +1358,11 @@ export function AudioEngine() {
       }
 
       if (usePlayerStore.getState().isPlaying && (!alreadySet || audio.paused)) {
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'playing';
+          } catch {}
+        }
         resumeAudioContextIfNeeded(audioCtxRef.current);
         const st = usePlayerStore.getState();
         audio.muted = false;
@@ -1055,19 +1383,12 @@ export function AudioEngine() {
             }
           });
       }
-
-      const finishTimer = setTimeout(() => {
-        isSwitchingTrackRef.current = false;
-      }, 300);
-
-      return () => {
-        clearTimeout(finishTimer);
-      };
     } else if (audio.src) {
       audio.pause();
     }
   }, [
     streamUrl,
+    beginTrackSwitchGuard,
     fadeOut,
     fadeIn,
     cancelOngoingCrossfade,
@@ -1077,6 +1398,7 @@ export function AudioEngine() {
   ]);
 
   // 4b. Proactively prebuffer the next track onto the standby <audio> deck for instant switching
+  // (Desktop always; on mobile only when iOS foreground crossfade is enabled so single-deck AudioFocus stays intact!)
   const nextPrebufferTrack =
     repeat === 'one' || shuffle
       ? null
@@ -1088,6 +1410,10 @@ export function AudioEngine() {
   useEffect(() => {
     if (!nextPrebufferTrackId || !nextPrebufferUrl) return;
     if (crossfadingRef.current || isRebindingRef.current) return;
+    // Keep Android & non-crossfade iOS strictly single-deck so OS AudioFocus & Lock Screen never detach
+    if (isMobileOrIOS() && !(isIOS() && crossfadeSeconds > 0 && isGraphInitialized.current)) {
+      return;
+    }
 
     const standbyDeck: 0 | 1 = activeDeckRef.current === 0 ? 1 : 0;
     const standby = standbyDeck === 0 ? audioRef.current : secondaryAudioRef.current;
@@ -1145,7 +1471,7 @@ export function AudioEngine() {
         } catch {}
       }
     } catch {}
-  }, [nextPrebufferTrackId, nextPrebufferUrl, streamUrl, getActiveAudio]);
+  }, [nextPrebufferTrackId, nextPrebufferUrl, streamUrl, crossfadeSeconds, getActiveAudio]);
 
   // 5. Play / Pause state synchronization on active deck
   useEffect(() => {
@@ -1164,11 +1490,17 @@ export function AudioEngine() {
           console.warn('Could not resume audioContext:', e);
         }
 
-        if (isMobileOrIOS()) {
+        if (isIOS()) {
           const recentRoute =
             routeChangeDetectedAtRef.current > 0 && Date.now() - routeChangeDetectedAtRef.current < 30_000;
           const ctxNotRunning = Boolean(ctx && (ctx.state as string) !== 'running');
           if (audio.paused && (audio.readyState < 2 || recentRoute || ctxNotRunning)) {
+            rebindAudioOutput({ force: true, reason: recentRoute ? 'wireless-change' : 'state-resume' });
+            return;
+          }
+        } else if (isAndroid()) {
+          const ctxNotRunning = Boolean(ctx && (ctx.state as string) !== 'running');
+          if (audio.paused && (audio.readyState < 2 || Boolean(audio.error) || ctxNotRunning)) {
             rebindAudioOutput({ force: true, reason: 'state-resume' });
             return;
           }
@@ -1231,8 +1563,15 @@ export function AudioEngine() {
   const lastSkipActionRef = useRef<number>(0);
 
   // Start Dual-Deck Crossfade into next track
+  // Desktop: always enabled when crossfadeSeconds > 0.
+  // iOS: foreground-only when crossfadeSeconds > 0 & Web Audio graph active.
+  // Android: never when screen is locked or running native <audio>.
   const startCrossfadeToNext = useCallback(async () => {
-    if (crossfadingRef.current || isMobileOrIOS()) return;
+    if (crossfadingRef.current) return;
+    if (isMobileOrIOS()) {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (isAndroid() && !isGraphInitialized.current) return;
+    }
     const ctx = audioCtxRef.current;
     if (!ctx || !isGraphInitialized.current) return;
 
@@ -1304,6 +1643,9 @@ export function AudioEngine() {
       activeDeckRef.current = toDeck;
       prebufferedDeckRef.current = null;
       crossfadePromotedUrlRef.current = nextUrl;
+      expectedSrcRef.current = resolvedNext;
+      expectedTrackIdRef.current = nextTrack.id;
+      endedHandledKeyRef.current = null;
       st.advanceTrackForCrossfade(nextTrack, nextIdx, nextUrl);
 
       if (crossfadeCleanupTimerRef.current) clearTimeout(crossfadeCleanupTimerRef.current);
@@ -1367,9 +1709,11 @@ export function AudioEngine() {
           }
         }
 
-        // On mobile/PWA, upgrade standby deck from 'metadata' to 'auto' within 25s of track end
+        // On iOS foreground crossfade, upgrade standby deck from 'metadata' to 'auto' within 25s of track end
         if (
-          isMobileOrIOS() &&
+          isIOS() &&
+          crossfadeSeconds > 0 &&
+          isGraphInitialized.current &&
           !crossfadingRef.current &&
           !isRebindingRef.current &&
           dur > 0 &&
@@ -1392,9 +1736,12 @@ export function AudioEngine() {
         }
 
         // Trigger Dual-Deck Crossfade near end of track
-        // On iOS/Mobile Safari, only trigger dual-deck crossfade when foreground/visible (background iOS blocks dual <audio> play)
+        // Desktop: always active. iOS: foreground only. Android: never when screen off or native <audio>.
         const mobileVisibleOk =
-          !isMobileOrIOS() || (typeof document !== 'undefined' && document.visibilityState === 'visible');
+          !isMobileOrIOS() ||
+          (typeof document !== 'undefined' &&
+            document.visibilityState === 'visible' &&
+            (!isAndroid() || isGraphInitialized.current));
         if (
           !crossfadingRef.current &&
           crossfadeSeconds > 0 &&
@@ -1407,7 +1754,11 @@ export function AudioEngine() {
           startCrossfadeToNext();
         }
 
-        if (isTauri() && miniVisibleRef.current) {
+        if (isNativeAndroidApp()) {
+          syncAndroidNativeNow();
+        }
+
+        if (isDesktopTauri() && miniVisibleRef.current) {
           const now = performance.now();
           if (now - lastTimeEmitRef.current >= 250) {
             lastTimeEmitRef.current = now;
@@ -1419,95 +1770,284 @@ export function AudioEngine() {
         }
       };
 
+      const handleLoadedMetadata = () => {
+        if (!isActive()) return;
+        clearTrackSwitchGuardIfReady(audio);
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setDuration(audio.duration);
+        }
+        if (currentTrackRef.current) {
+          applyMediaSessionMetadata(currentTrackRef.current);
+        }
+        if (usePlayerStore.getState().isPlaying && 'mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'playing';
+          } catch {}
+        }
+        syncMediaSessionPositionState();
+        registerMediaSessionHandlersRef.current();
+        syncAndroidNativeNow();
+      };
+
       const handleDurationChange = () => {
         if (isActive()) setDuration(audio.duration || 0);
       };
+
       const handleEnded = () => {
-        if (!isActive() || isSwitchingTrackRef.current || isRebindingRef.current) return;
-        if (audio.currentTime < 2) return;
-        handleTrackEnded();
+        if (
+          !isActive() ||
+          isSwitchingTrackRef.current ||
+          isRebindingRef.current ||
+          crossfadingRef.current ||
+          isAdvancingRef.current
+        ) {
+          return;
+        }
+        // Ignore stale ended events from an older track/src
+        const curHref = resolveHref(audio.currentSrc || audio.src || '');
+        if (expectedSrcRef.current && curHref && curHref !== expectedSrcRef.current) {
+          return;
+        }
+        if (audio.currentTime < 2 && (!Number.isFinite(audio.duration) || audio.duration > 5)) {
+          return;
+        }
+        const endedKey = `${switchGenerationRef.current}:${currentTrackRef.current?.id || ''}:${curHref}`;
+        if (endedHandledKeyRef.current === endedKey) {
+          return;
+        }
+        endedHandledKeyRef.current = endedKey;
+
+        // Keep OS MediaSession playing across natural track boundary so Android/iOS never drops focus
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'playing';
+          } catch {}
+        }
+
+        isAdvancingRef.current = true;
+        Promise.resolve(handleTrackEnded()).finally(() => {
+          isAdvancingRef.current = false;
+        });
       };
+
       const handleError = (e: Event) => {
-        if (!isActive() || isRebindingRef.current) return;
-        console.warn('Audio playback error on track:', e);
-        if (!isSwitchingTrackRef.current) {
-          const now = performance.now();
-          if (now - lastSkipActionRef.current > 800) {
-            lastSkipActionRef.current = now;
-            playNext();
-          } else {
-            setPlaying(false);
+        if (!isActive() || isRebindingRef.current || isSwitchingTrackRef.current) return;
+        const mediaErr = audio.error;
+        if (!mediaErr) return;
+
+        // NEVER auto-skip on MEDIA_ERR_ABORTED (code 1) triggered by switching src or network cancellation!
+        if (mediaErr.code === 1) {
+          return;
+        }
+
+        // Ignore stale errors from an empty or older src / track
+        const curHref = resolveHref(audio.currentSrc || audio.src || '');
+        if (!curHref) return;
+        if (expectedSrcRef.current && curHref !== expectedSrcRef.current) return;
+        if (expectedTrackIdRef.current && currentTrackRef.current?.id !== expectedTrackIdRef.current) {
+          return;
+        }
+
+        console.warn('Audio playback error on track:', mediaErr.code, mediaErr.message || e);
+
+        // On transient network error (MEDIA_ERR_NETWORK = 2), attempt 1 gentle same-track recovery before skipping
+        if (mediaErr.code === 2 && usePlayerStore.getState().isPlaying) {
+          const prevRetry = errorRetrySrcRef.current;
+          const retryCount = prevRetry.src === curHref ? prevRetry.count : 0;
+          if (retryCount < 1) {
+            errorRetrySrcRef.current = { src: curHref, count: retryCount + 1 };
+            const resumePos = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+            beginTrackSwitchGuard(audio.src);
+            try {
+              audio.load();
+              if (resumePos > 0.3) {
+                const seekBack = () => {
+                  try {
+                    const maxTarget =
+                      Number.isFinite(audio.duration) && audio.duration > 1
+                        ? Math.min(resumePos, audio.duration - 0.3)
+                        : resumePos;
+                    audio.currentTime = maxTarget;
+                  } catch {}
+                };
+                audio.addEventListener('loadedmetadata', seekBack, { once: true });
+              }
+              audio.play().catch(() => {});
+            } catch {}
+            return;
           }
         }
+
+        // Circuit breaker: stop instead of burning through the whole queue if >= 3 consecutive tracks fail within 12s
+        const now = Date.now();
+        if (now - consecutiveErrorRef.current.lastAt > 12_000) {
+          consecutiveErrorRef.current = { count: 1, lastAt: now };
+        } else {
+          consecutiveErrorRef.current = {
+            count: consecutiveErrorRef.current.count + 1,
+            lastAt: now,
+          };
+        }
+        if (consecutiveErrorRef.current.count >= 3) {
+          setPlaying(false);
+          return;
+        }
+
+        if (!isAdvancingRef.current && now - lastSkipActionRef.current > 1500) {
+          lastSkipActionRef.current = now;
+          isAdvancingRef.current = true;
+          Promise.resolve(playNext()).finally(() => {
+            isAdvancingRef.current = false;
+          });
+        } else {
+          setPlaying(false);
+        }
       };
+
       const handleStalledOrSuspend = (kind: 'stalled' | 'suspend') => {
         if (!isActive() || isSwitchingTrackRef.current || isRebindingRef.current) return;
         if (!usePlayerStore.getState().isPlaying) return;
         if (!isMobileOrIOS()) return;
 
-        // Normal buffer-full 'suspend' must be ignored
-        if (kind === 'suspend') {
-          let bufferedAhead = 0;
-          if (audio.buffered.length > 0) {
-            try {
-              bufferedAhead = audio.buffered.end(audio.buffered.length - 1) - audio.currentTime;
-            } catch {}
-          }
-          if (audio.readyState >= 3 || bufferedAhead >= 1.5) return;
+        // NEVER tear down or reload <audio> while screen is off / app is backgrounded!
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+
+        // Ignore normal chunk-buffered pauses ('suspend') and any element that already has playable data
+        if (audio.readyState >= 2) return;
+        if (kind === 'suspend' && audio.buffered.length > 0) {
+          try {
+            const bufferedAhead = audio.buffered.end(audio.buffered.length - 1) - audio.currentTime;
+            if (bufferedAhead >= 0.5) return;
+          } catch {}
         }
 
         const snapshotTime = audio.currentTime;
         if (stallCheckTimerRef.current) clearTimeout(stallCheckTimerRef.current);
+        // Only attempt gentle recovery if genuinely stuck for >= 4.5s with readyState < 2 while visible
         stallCheckTimerRef.current = setTimeout(() => {
           stallCheckTimerRef.current = null;
           if (!isActive() || isSwitchingTrackRef.current || isRebindingRef.current) return;
           if (!usePlayerStore.getState().isPlaying) return;
-          if (audio.readyState < 2 || Math.abs(audio.currentTime - snapshotTime) < 0.05) {
+          if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+          if (audio.readyState >= 2) return;
+          if (Math.abs(audio.currentTime - snapshotTime) >= 0.08) return;
+
+          if (isAndroid()) {
+            // Gentle Android recovery on the same element without dropping AudioFocus or clearing src
+            beginTrackSwitchGuard(audio.src);
+            try {
+              audio.load();
+              if (snapshotTime > 0.3) {
+                const seekBack = () => {
+                  try {
+                    const maxTarget =
+                      Number.isFinite(audio.duration) && audio.duration > 1
+                        ? Math.min(snapshotTime, audio.duration - 0.3)
+                        : snapshotTime;
+                    audio.currentTime = maxTarget;
+                  } catch {}
+                };
+                audio.addEventListener('loadedmetadata', seekBack, { once: true });
+              }
+              audio.play().catch(() => {});
+            } catch {}
+          } else {
             routeChangeDetectedAtRef.current = Date.now();
             rebindAudioOutput({ reason: kind });
           }
-        }, 1800);
+        }, 4500);
       };
       const handleStalled = () => handleStalledOrSuspend('stalled');
       const handleSuspend = () => handleStalledOrSuspend('suspend');
       const handleWaiting = () => { if (isActive()) setIsLoading(true); };
-      const handleCanPlay = () => { if (isActive()) setIsLoading(false); };
+      const handleCanPlay = () => {
+        if (!isActive()) return;
+        clearTrackSwitchGuardIfReady(audio);
+        setIsLoading(false);
+        if (stallCheckTimerRef.current) {
+          clearTimeout(stallCheckTimerRef.current);
+          stallCheckTimerRef.current = null;
+        }
+      };
       const handlePlay = () => {
         if (isActive() && !isSwitchingTrackRef.current && !isRebindingRef.current) setPlaying(true);
       };
       const handlePlaying = () => {
         if (!isActive()) return;
+        clearTrackSwitchGuardIfReady(audio);
         setIsLoading(false);
+        if (stallCheckTimerRef.current) {
+          clearTimeout(stallCheckTimerRef.current);
+          stallCheckTimerRef.current = null;
+        }
+        errorRetrySrcRef.current = { src: '', count: 0 };
+        consecutiveErrorRef.current.count = 0;
+
         if (!isSwitchingTrackRef.current && !isRebindingRef.current) setPlaying(true);
         fadeIn(0.25);
+        assertPlaybackAudioSession();
         if (currentTrackRef.current) {
           applyMediaSessionMetadata(currentTrackRef.current);
         }
-        // Re-assert MediaSession Prev/Next handlers right after WebKit attaches MPRemoteCommandCenter on iOS
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'playing';
+          } catch {}
+        }
+        syncMediaSessionPositionState();
+        // Re-assert MediaSession Prev/Next handlers right after WebKit/Chrome attaches OS media controls
         registerMediaSessionHandlersRef.current();
         if (isMobileOrIOS()) {
           window.setTimeout(() => {
+            if (usePlayerStore.getState().isPlaying && 'mediaSession' in navigator) {
+              try {
+                navigator.mediaSession.playbackState = 'playing';
+              } catch {}
+            }
+            syncMediaSessionPositionState();
             registerMediaSessionHandlersRef.current();
           }, 180);
         }
+
+        // Attach non-invasive Android captureStream visualizer once native <audio> is actively playing in foreground
+        if (isAndroid() && !isGraphInitialized.current && document.visibilityState === 'visible') {
+          setupCaptureVisualizer(audio);
+        }
+        syncAndroidNativeNow();
       };
       const handlePause = () => {
+        const nearEnd =
+          audio.ended ||
+          (Number.isFinite(audio.duration) &&
+            audio.duration > 0 &&
+            audio.duration - audio.currentTime < 0.75);
         if (
           isActive() &&
           !isSwitchingTrackRef.current &&
           !isRebindingRef.current &&
           !audio.seeking &&
-          audio.currentTime < (audio.duration || 1)
+          !nearEnd
         ) {
           lastPausedAtRef.current = Date.now();
+          if (stallCheckTimerRef.current) {
+            clearTimeout(stallCheckTimerRef.current);
+            stallCheckTimerRef.current = null;
+          }
           setPlaying(false);
         }
       };
       const handleSeeking = () => { if (isActive()) setIsLoading(true); };
-      const handleSeeked = () => { if (isActive()) setIsLoading(false); };
+      const handleSeeked = () => {
+        if (!isActive()) return;
+        setIsLoading(false);
+        syncMediaSessionPositionState();
+        registerMediaSessionHandlersRef.current();
+        syncAndroidNativeNow();
+      };
       const handleLoadStart = () => { if (isActive()) setIsLoading(true); };
 
       audio.addEventListener('timeupdate', handleTimeUpdate);
+      audio.addEventListener('loadedmetadata', handleLoadedMetadata);
       audio.addEventListener('durationchange', handleDurationChange);
       audio.addEventListener('ended', handleEnded);
       audio.addEventListener('error', handleError);
@@ -1524,6 +2064,7 @@ export function AudioEngine() {
 
       return () => {
         audio.removeEventListener('timeupdate', handleTimeUpdate);
+        audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
         audio.removeEventListener('durationchange', handleDurationChange);
         audio.removeEventListener('ended', handleEnded);
         audio.removeEventListener('error', handleError);
@@ -1549,6 +2090,8 @@ export function AudioEngine() {
   }, [
     crossfadeSeconds,
     applyMediaSessionMetadata,
+    beginTrackSwitchGuard,
+    clearTrackSwitchGuardIfReady,
     fadeIn,
     handleTrackEnded,
     playNext,
@@ -1558,7 +2101,10 @@ export function AudioEngine() {
     setDuration,
     setIsLoading,
     setPlaying,
+    setupCaptureVisualizer,
     startCrossfadeToNext,
+    syncAndroidNativeNow,
+    syncMediaSessionPositionState,
   ]);
 
   // 8. External Seek synchronization + Discord RPC timestamp sync
@@ -1570,7 +2116,9 @@ export function AudioEngine() {
       if (!audio || typeof targetTime !== 'number' || !isFinite(targetTime) || targetTime < 0) return;
 
       const syncDiscordAfterSeek = () => {
-        if (!isTauri()) return;
+        syncMediaSessionPositionState();
+        syncAndroidNativeNow();
+        if (!isDesktopTauri()) return;
         const win = useWindowStore.getState();
         const trk = currentTrackRef.current;
         if (win.discordRpcEnabled && win.discordClientId.trim() && trk) {
@@ -1613,7 +2161,7 @@ export function AudioEngine() {
     return () => {
       window.removeEventListener('player-seek', handleSeek as EventListener);
     };
-  }, [fadeIn, getActiveAudio]);
+  }, [fadeIn, getActiveAudio, syncAndroidNativeNow, syncMediaSessionPositionState]);
 
   const registerMediaSessionHandlers = useCallback(() => {
     if (!('mediaSession' in navigator)) return;
@@ -1624,6 +2172,7 @@ export function AudioEngine() {
 
     try {
       ms.setActionHandler('play', () => {
+        assertPlaybackAudioSession();
         resumeAudioSync();
         setPlaying(true);
       });
@@ -1632,10 +2181,25 @@ export function AudioEngine() {
       ms.setActionHandler('pause', () => setPlaying(false));
     } catch {}
     try {
-      ms.setActionHandler('previoustrack', () => playPrev());
+      ms.setActionHandler('previoustrack', () => {
+        const now = Date.now();
+        if (isAdvancingRef.current || now - lastSkipActionRef.current < 280) return;
+        lastSkipActionRef.current = now;
+        try { ms.playbackState = 'playing'; } catch {}
+        playPrev();
+      });
     } catch {}
     try {
-      ms.setActionHandler('nexttrack', () => playNext());
+      ms.setActionHandler('nexttrack', () => {
+        const now = Date.now();
+        if (isAdvancingRef.current || now - lastSkipActionRef.current < 280) return;
+        lastSkipActionRef.current = now;
+        isAdvancingRef.current = true;
+        try { ms.playbackState = 'playing'; } catch {}
+        Promise.resolve(playNext()).finally(() => {
+          isAdvancingRef.current = false;
+        });
+      });
     } catch {}
     try {
       ms.setActionHandler('seekto', (details) => {
@@ -1646,7 +2210,6 @@ export function AudioEngine() {
     } catch {}
   }, [playNext, playPrev, resumeAudioSync, setPlaying, seek]);
 
-  const registerMediaSessionHandlersRef = useRef(registerMediaSessionHandlers);
   useEffect(() => {
     registerMediaSessionHandlersRef.current = registerMediaSessionHandlers;
   }, [registerMediaSessionHandlers]);
@@ -1667,30 +2230,95 @@ export function AudioEngine() {
   // 9c. MediaSession playbackState
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    try {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch {}
   }, [isPlaying]);
 
   // 9d. MediaSession positionState (playbackRate MUST stay > 0 per W3C/WebKit spec; pause is signaled via playbackState)
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
-    const audio = getActiveAudio();
-    const cur = audio ? audio.currentTime : usePlayerStore.getState().currentTime;
-    const dur = audio ? audio.duration : duration;
+    syncMediaSessionPositionState();
+  }, [currentTrack?.id, duration, isPlaying, syncMediaSessionPositionState]);
 
-    if (dur > 0 && Number.isFinite(dur) && Number.isFinite(cur) && cur >= 0 && cur <= dur) {
-      try {
-        navigator.mediaSession.setPositionState({
-          duration: dur,
-          playbackRate: 1.0,
-          position: cur,
-        });
-      } catch {}
-    }
-  }, [currentTrack?.id, duration, isPlaying, getActiveAudio]);
-
-  // 9e. Discord Rich Presence Sync (Desktop only)
+  // 9d2. Lightweight 8-second MediaSession heartbeat on iOS/Android while playing
+  // Prevents OS Lock Screen / Bluetooth AudioFocus from dropping metadata ("Nothing Playing") or yielding to Yandex Music
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isMobileOrIOS() || !isPlaying) return;
+    const heartbeat = window.setInterval(() => {
+      const st = usePlayerStore.getState();
+      if (!st.isPlaying || !st.currentTrack) return;
+      assertPlaybackAudioSession();
+      if ('mediaSession' in navigator) {
+        try {
+          if (navigator.mediaSession.playbackState !== 'playing') {
+            navigator.mediaSession.playbackState = 'playing';
+          }
+          if (!navigator.mediaSession.metadata) {
+            applyMediaSessionMetadata(st.currentTrack);
+          }
+          syncMediaSessionPositionState();
+          registerMediaSessionHandlersRef.current();
+        } catch {}
+      }
+      syncAndroidNativeNow();
+    }, 8000);
+
+    return () => window.clearInterval(heartbeat);
+  }, [isPlaying, applyMediaSessionMetadata, syncAndroidNativeNow, syncMediaSessionPositionState]);
+
+  // 9e. Native Android APK Foreground Service + Home Screen Widget Bridge (no-op on Desktop/iOS/PWA)
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    syncAndroidNativeNow();
+  }, [currentTrack?.id, isPlaying, duration, likedIds, syncAndroidNativeNow]);
+
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    return subscribeAndroidMediaActions((action: AndroidMediaAction) => {
+      const st = usePlayerStore.getState();
+      switch (action) {
+        case 'play':
+          assertPlaybackAudioSession();
+          resumeAudioSync();
+          st.setPlaying(true);
+          break;
+        case 'pause':
+          st.setPlaying(false);
+          break;
+        case 'toggle':
+          void st.togglePlay();
+          break;
+        case 'next': {
+          const now = Date.now();
+          if (!isAdvancingRef.current && now - lastSkipActionRef.current >= 280) {
+            lastSkipActionRef.current = now;
+            isAdvancingRef.current = true;
+            Promise.resolve(st.playNext()).finally(() => {
+              isAdvancingRef.current = false;
+            });
+          }
+          break;
+        }
+        case 'prev': {
+          const now = Date.now();
+          if (!isAdvancingRef.current && now - lastSkipActionRef.current >= 280) {
+            lastSkipActionRef.current = now;
+            st.playPrev();
+          }
+          break;
+        }
+        case 'like':
+          if (st.currentTrack) {
+            void st.toggleLike(st.currentTrack);
+          }
+          break;
+      }
+    });
+  }, [resumeAudioSync]);
+
+  // 9f. Discord Rich Presence Sync (Desktop only)
+  useEffect(() => {
+    if (!isDesktopTauri()) return;
     if (!discordRpcEnabled || !discordClientId.trim() || !currentTrack) {
       api.discordRpcClear();
       return;
@@ -1724,7 +2352,7 @@ export function AudioEngine() {
   // 10. Sync player state to mini window whenever metadata, controls, or wave mode change (Tauri desktop only)
   const lyricsForMini = useLyricsStore((s) => s.lyrics);
   const emitFullStateNow = useCallback(() => {
-    if (!isTauri() || !miniVisibleRef.current) return;
+    if (!isDesktopTauri() || !miniVisibleRef.current) return;
     const isLiked = currentTrack ? likedIds.has(currentTrack.id) : false;
     const activeEl = getActiveAudio();
     const curTime = activeEl ? activeEl.currentTime : 0;
@@ -1767,7 +2395,7 @@ export function AudioEngine() {
   ]);
 
   useEffect(() => {
-    if (!isTauri() || !miniVisible) return;
+    if (!isDesktopTauri() || !miniVisible) return;
     if (emitStateTimerRef.current) clearTimeout(emitStateTimerRef.current);
     emitStateTimerRef.current = setTimeout(() => {
       emitStateTimerRef.current = null;
@@ -1788,7 +2416,7 @@ export function AudioEngine() {
 
   // Listen to mini-player window visibility so IPC telemetry pauses completely when mini is hidden
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isDesktopTauri()) return;
     let unlisten: (() => void) | null = null;
     listen<boolean>('mini-visibility', (event) => {
       const vis = Boolean(event.payload);
@@ -1807,7 +2435,7 @@ export function AudioEngine() {
 
   // 10b. Stream lightweight audio energy directly to mini window ONLY while visible
   useEffect(() => {
-    if (!isTauri() || !miniVisible) return;
+    if (!isDesktopTauri() || !miniVisible) return;
     if (!isPlaying) {
       emitTo('mini', 'audio-energy', {
         bass: 0,
@@ -1846,7 +2474,7 @@ export function AudioEngine() {
 
   // 11. Listen for actions from mini window
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isDesktopTauri()) return;
     let unlisten: (() => void) | null = null;
 
     listen<{ action: string; payload: string | null }>('mini-action', (event) => {

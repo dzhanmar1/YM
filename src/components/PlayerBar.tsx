@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import {
   Play,
@@ -24,101 +24,222 @@ import { useWindowStore } from '../store/windowStore';
 import { useEqualizerStore } from '../store/equalizerStore';
 import { VolumeControl } from './VolumeControl';
 import { ArtistLinks } from './ArtistLinks';
-import { formatCoverUrl, formatDuration } from '../types';
+import { formatDuration } from '../types';
+import { getBestLoadedCoverUrl } from '../utils/coverPreload';
 import { triggerHaptic } from '../utils/haptics';
 
+const SKIP_GUARD_MS = 220;
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
 interface PlayerScrubberProps {
+  trackId?: string;
   hasTrack: boolean;
   duration: number;
+  isLoading: boolean;
   seek: (time: number) => void;
 }
 
-function PlayerScrubber({ hasTrack, duration, seek }: PlayerScrubberProps) {
+function PlayerScrubber({ trackId, hasTrack, duration, isLoading, seek }: PlayerScrubberProps) {
   const currentTime = usePlayerStore((s) => s.currentTime);
   const [isScrubbing, setIsScrubbing] = useState(false);
-  const [scrubPercent, setScrubPercent] = useState<number | null>(null);
-  const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const [scrubRatio, setScrubRatio] = useState<number | null>(null);
+  const [pendingSeekRatio, setPendingSeekRatio] = useState<number | null>(null);
+  const [hoverRatio, setHoverRatio] = useState<number | null>(null);
+  const [trackSync, setTrackSync] = useState<{
+    trackId: string | undefined;
+    awaitingReset: boolean;
+  }>({ trackId, awaitingReset: false });
+
   const scrubberRef = useRef<HTMLDivElement>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const pendingSeekTimerRef = useRef<number | null>(null);
+
+  // Immediately clamp progress to 0 on track switch before paint (no 100% flash)
+  if (trackSync.trackId !== trackId) {
+    setTrackSync({ trackId, awaitingReset: Boolean(trackId) });
+    if (pendingSeekRatio !== null) setPendingSeekRatio(null);
+    if (isScrubbing) {
+      setIsScrubbing(false);
+      setScrubRatio(null);
+    }
+  }
+
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+
+  useEffect(() => {
+    if (!trackSync.awaitingReset) return;
+    if (safeDuration > 0 && Number.isFinite(currentTime) && currentTime >= 0 && currentTime <= 2) {
+      setTrackSync({ trackId, awaitingReset: false });
+      return;
+    }
+    if (!isLoading && safeDuration > 0 && Number.isFinite(currentTime) && currentTime <= safeDuration) {
+      const timer = window.setTimeout(() => {
+        setTrackSync((prev) =>
+          prev.trackId === trackId ? { trackId, awaitingReset: false } : prev
+        );
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }
+  }, [trackId, trackSync.awaitingReset, currentTime, safeDuration, isLoading]);
+
+  useEffect(() => {
+    if (pendingSeekRatio === null || safeDuration <= 0) return;
+    const actualRatio = clamp01(currentTime / safeDuration);
+    if (Math.abs(actualRatio - pendingSeekRatio) < 0.025) {
+      setPendingSeekRatio(null);
+      if (pendingSeekTimerRef.current) {
+        window.clearTimeout(pendingSeekTimerRef.current);
+        pendingSeekTimerRef.current = null;
+      }
+    }
+  }, [currentTime, safeDuration, pendingSeekRatio]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingSeekTimerRef.current) {
+        window.clearTimeout(pendingSeekTimerRef.current);
+      }
+    };
+  }, []);
 
   const calculateScrubRatio = useCallback((clientX: number) => {
     if (!scrubberRef.current) return 0;
     const rect = scrubberRef.current.getBoundingClientRect();
     if (rect.width <= 0) return 0;
-    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return clamp01((clientX - rect.left) / rect.width);
   }, []);
 
-  const handleScrubberMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !hasTrack) return;
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!hasTrack || safeDuration <= 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
-    setIsScrubbing(true);
+    e.stopPropagation();
+
+    activePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+
     const initialRatio = calculateScrubRatio(e.clientX);
-    setScrubPercent(initialRatio * 100);
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const ratio = calculateScrubRatio(moveEvent.clientX);
-      setScrubPercent(ratio * 100);
-    };
-
-    const onMouseUp = (upEvent: MouseEvent) => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      setIsScrubbing(false);
-      setScrubPercent(null);
-      const finalRatio = calculateScrubRatio(upEvent.clientX);
-      seek(finalRatio * (duration || 1));
-    };
-
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    setIsScrubbing(true);
+    setScrubRatio(initialRatio);
+    setTrackSync({ trackId, awaitingReset: false });
   };
 
-  const currentPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
-  const displayedPercent = isScrubbing && scrubPercent !== null ? scrubPercent : currentPercent;
-  const previewTimeSec =
-    hoverPercent !== null && duration > 0 ? (hoverPercent / 100) * duration : null;
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current === e.pointerId) {
+      e.preventDefault();
+      const ratio = calculateScrubRatio(e.clientX);
+      setScrubRatio(ratio);
+      if (e.pointerType === 'mouse') {
+        setHoverRatio(ratio);
+      }
+    } else if (e.pointerType === 'mouse' && safeDuration > 0) {
+      setHoverRatio(calculateScrubRatio(e.clientX));
+    }
+  };
+
+  const finishScrub = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+
+    const finalRatio = calculateScrubRatio(e.clientX);
+    setIsScrubbing(false);
+    setScrubRatio(null);
+
+    if (commit && safeDuration > 0) {
+      setPendingSeekRatio(finalRatio);
+      if (pendingSeekTimerRef.current) window.clearTimeout(pendingSeekTimerRef.current);
+      pendingSeekTimerRef.current = window.setTimeout(() => {
+        pendingSeekTimerRef.current = null;
+        setPendingSeekRatio(null);
+      }, 360);
+      seek(finalRatio * safeDuration);
+    }
+  };
+
+  const settledCurrentRatio =
+    safeDuration > 0 && !trackSync.awaitingReset && Number.isFinite(currentTime) && currentTime >= 0
+      ? clamp01(currentTime / safeDuration)
+      : 0;
+
+  const displayedRatio =
+    isScrubbing && scrubRatio !== null
+      ? scrubRatio
+      : pendingSeekRatio !== null
+      ? pendingSeekRatio
+      : settledCurrentRatio;
+
+  const displayedTimeSec = safeDuration > 0 ? displayedRatio * safeDuration : 0;
+  const previewRatio = isScrubbing ? scrubRatio : hoverRatio;
+  const previewTimeSec = previewRatio !== null && safeDuration > 0 ? previewRatio * safeDuration : null;
 
   return (
     <div className="w-full flex items-center gap-2.5">
       <span className="font-mono text-[11px] text-muted w-9 text-right tabular-nums shrink-0">
-        {formatDuration((isScrubbing && scrubPercent !== null ? (scrubPercent / 100) * duration : currentTime) * 1000)}
+        {formatDuration(displayedTimeSec * 1000)}
       </span>
 
       <div
         ref={scrubberRef}
-        onMouseDown={handleScrubberMouseDown}
-        onMouseMove={(e) => {
-          if (!duration) return;
-          setHoverPercent(calculateScrubRatio(e.clientX) * 100);
+        role="slider"
+        aria-label="Позиция воспроизведения"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(safeDuration)}
+        aria-valuenow={Math.round(displayedTimeSec)}
+        tabIndex={hasTrack ? 0 : -1}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishScrub(e, true)}
+        onPointerCancel={(e) => finishScrub(e, false)}
+        onPointerLeave={() => {
+          if (!isScrubbing) setHoverRatio(null);
         }}
-        onMouseLeave={() => setHoverPercent(null)}
-        className="group relative flex-1 h-4 flex items-center cursor-pointer"
+        className="group relative flex-1 h-5 flex items-center cursor-pointer touch-none select-none"
       >
-        {previewTimeSec !== null && hoverPercent !== null && (
+        {previewTimeSec !== null && previewRatio !== null && (
           <div
-            className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded-md bg-dark-surface-container-highest border border-white/10 font-mono text-[10px] text-white shadow-lg"
-            style={{ left: `${hoverPercent}%` }}
+            className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded-md bg-dark-surface-container-highest border border-white/10 font-mono text-[10px] text-white tabular-nums shadow-lg"
+            style={{ left: `${previewRatio * 100}%` }}
           >
             {formatDuration(previewTimeSec * 1000)}
           </div>
         )}
 
-        <div className="w-full h-[3px] group-hover:h-[5px] transition-all rounded-full bg-white/[0.12] relative overflow-hidden">
+        <div
+          className={`w-full rounded-full bg-white/[0.12] relative overflow-hidden transition-[height] duration-150 ${
+            isScrubbing ? 'h-[5px]' : 'h-[3px] group-hover:h-[5px]'
+          }`}
+        >
           <div
-            className="h-full rounded-full transition-[width] duration-75"
+            className="h-full w-full rounded-full origin-left will-change-transform"
             style={{
-              width: `${Math.min(100, Math.max(0, displayedPercent))}%`,
+              transform: `scaleX(${displayedRatio})`,
+              transformOrigin: 'left center',
               backgroundColor: 'var(--dynamic-accent)',
             }}
           />
         </div>
+
         <div
-          className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity"
-          style={{ left: `${Math.min(100, Math.max(0, displayedPercent))}%` }}
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-md transition-opacity duration-150 ${
+            isScrubbing ? 'opacity-100 scale-110' : 'opacity-0 group-hover:opacity-100'
+          }`}
+          style={{ left: `${displayedRatio * 100}%` }}
         />
       </div>
 
       <span className="font-mono text-[11px] text-muted w-9 text-left tabular-nums shrink-0">
-        {formatDuration(duration * 1000)}
+        {formatDuration(safeDuration * 1000)}
       </span>
     </div>
   );
@@ -176,6 +297,21 @@ export function PlayerBar() {
     : null;
 
   const [heartAnimating, setHeartAnimating] = useState(false);
+  const lastSkipAtRef = useRef(0);
+
+  const handleSafePrev = useCallback(() => {
+    const now = performance.now();
+    if (now - lastSkipAtRef.current < SKIP_GUARD_MS) return;
+    lastSkipAtRef.current = now;
+    playPrev();
+  }, [playPrev]);
+
+  const handleSafeNext = useCallback(() => {
+    const now = performance.now();
+    if (now - lastSkipAtRef.current < SKIP_GUARD_MS) return;
+    lastSkipAtRef.current = now;
+    playNext();
+  }, [playNext]);
 
   const handleLikeClick = () => {
     if (!currentTrack) return;
@@ -184,6 +320,10 @@ export function PlayerBar() {
     setTimeout(() => setHeartAnimating(false), 380);
     toggleLike(currentTrack);
   };
+
+  const coverUrl = currentTrack?.cover_uri
+    ? getBestLoadedCoverUrl(currentTrack.cover_uri, '200x200')
+    : '';
 
   return (
     <div className="px-3 pb-3 pt-1 shrink-0 z-40 select-none">
@@ -216,10 +356,12 @@ export function PlayerBar() {
                 className="w-12 h-12 rounded-xl overflow-hidden bg-dark-surface-container border border-white/10 shrink-0 playerbar-cover-hover cursor-pointer relative group"
                 title="Развернуть плеер"
               >
-                {currentTrack.cover_uri ? (
+                {coverUrl ? (
                   <img
-                    src={formatCoverUrl(currentTrack.cover_uri, '200x200')}
+                    src={coverUrl}
                     alt={currentTrack.title}
+                    decoding="async"
+                    fetchPriority="high"
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -320,7 +462,7 @@ export function PlayerBar() {
 
             <button
               type="button"
-              onClick={playPrev}
+              onClick={handleSafePrev}
               className="p-1.5 text-dark-on-surface hover:text-white spring-press cursor-pointer"
               title="Предыдущий трек"
             >
@@ -351,7 +493,7 @@ export function PlayerBar() {
 
             <button
               type="button"
-              onClick={playNext}
+              onClick={handleSafeNext}
               className="p-1.5 text-dark-on-surface hover:text-white spring-press cursor-pointer"
               title="Следующий трек"
             >
@@ -382,10 +524,12 @@ export function PlayerBar() {
             )}
           </div>
 
-          {/* Interactive Scrubber */}
+          {/* Interactive GPU Scrubber */}
           <PlayerScrubber
+            trackId={currentTrack?.id}
             hasTrack={Boolean(currentTrack)}
             duration={duration}
+            isLoading={isLoading}
             seek={seek}
           />
         </div>
@@ -405,7 +549,7 @@ export function PlayerBar() {
                   ? `${censorTooltip}. Нажмите, чтобы переключить на оригинал Яндекса`
                   : 'Играет оригинал Яндекса. Нажмите, чтобы включить версию без цензуры (FckCensor)'
               }
-              className={`inline-flex items-center gap-1 px-2.5 h-7 rounded-full border text-[11px] font-semibold transition-all spring-press cursor-pointer shrink-0 ${
+              className={`inline-flex items-center gap-1 px-2.5 h-7 rounded-full border text-[11px] font-semibold transition-[background-color,border-color,color,transform] spring-press cursor-pointer shrink-0 ${
                 censorActive
                   ? 'bg-accent/15 border-accent/45 text-accent hover:bg-accent/25'
                   : 'bg-white/[0.05] border-white/[0.12] text-dark-on-surface-variant hover:text-white hover:border-white/25'

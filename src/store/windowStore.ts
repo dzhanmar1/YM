@@ -40,6 +40,8 @@ interface WindowState {
   normalizeVolume: boolean;
   discordRpcEnabled: boolean;
   discordClientId: string;
+  desktopMiniMode: boolean;
+  landscapeAutoZen: boolean;
 
   setViewMode: (mode: ViewMode) => Promise<void>;
   setAlwaysOnTop: (always: boolean) => Promise<void>;
@@ -64,6 +66,8 @@ interface WindowState {
   setNormalizeVolume: (enabled: boolean) => void;
   setDiscordRpcEnabled: (enabled: boolean) => void;
   setDiscordClientId: (id: string) => void;
+  setDesktopMiniMode: (enabled: boolean) => void;
+  setLandscapeAutoZen: (enabled: boolean) => void;
   initWindow: () => Promise<void>;
 }
 
@@ -161,6 +165,16 @@ export const useWindowStore = create<WindowState>((set, get) => ({
       localStorage.setItem('ym_discord_client_id', clean);
     } catch {}
     set({ discordClientId: clean });
+  },
+  desktopMiniMode: false,
+  setDesktopMiniMode: (desktopMiniMode: boolean) => set({ desktopMiniMode }),
+  landscapeAutoZen:
+    typeof window !== 'undefined' ? localStorage.getItem('ym_landscape_auto_zen') !== 'false' : true,
+  setLandscapeAutoZen: (landscapeAutoZen: boolean) => {
+    try {
+      localStorage.setItem('ym_landscape_auto_zen', String(landscapeAutoZen));
+    } catch {}
+    set({ landscapeAutoZen });
   },
 
   setViewMode: async (mode: ViewMode) => {

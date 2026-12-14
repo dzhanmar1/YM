@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ym_media_channel_name">Воспроизведение музыки</string>
+    <string name="ym_media_channel_desc">Управление воспроизведением YM в шторке и на экране блокировки</string>
+    <string name="ym_action_prev">Предыдущий</string>
+    <string name="ym_action_play">Воспроизвести</string>
+    <string name="ym_action_pause">Пауза</string>
+    <string name="ym_action_next">Следующий</string>
+    <string name="ym_action_like">Нравится</string>
+    <string name="ym_widget_name">YM Плеер</string>
+    <string name="ym_widget_description">Тёмный виджет управления музыкой YM (4×1 и 4×2)</string>
+    <string name="ym_widget_idle_title">YM</string>
+    <string name="ym_widget_idle_subtitle">Нажмите, чтобы открыть плеер</string>
+</resources>

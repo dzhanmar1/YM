@@ -1,0 +1,2 @@
+# Dependencies injected idempotently into src-tauri/gen/android/app/build.gradle.kts
+implementation("androidx.media:media:1.7.0")

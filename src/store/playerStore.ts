@@ -1,13 +1,21 @@
 import { create } from 'zustand';
 import * as api from '../api';
-import type { RepeatMode, RotorStation, StreamInfo, TrackItem } from '../types';
+import { formatCoverUrl, type RepeatMode, type RotorStation, type StreamInfo, type TrackItem } from '../types';
 import { useLyricsStore } from './lyricsStore';
 import { useCensorStore } from './censorStore';
 import { getFallbackAudioUrl } from '../services/fckCensor';
 import { savePlayerState, loadPlayerState } from './playerPersistence';
 import { getCurrentAudioTime, playUrlSync, resumeAudioSync } from '../utils/audioBridge';
+import { preloadTrackCovers } from '../utils/coverPreload';
+import { extractPaletteFromCover } from '../utils/colorExtractor';
 
 let latestPlayRequestId = 0;
+
+// Strict anti-double-skip / cascade guard for playNext, playPrev & handleTrackEnded
+const SKIP_COOLDOWN_MS = 280;
+let lastSkipAtMs = 0;
+let isAdvancing = false;
+let lastHandledEndedKey = '';
 
 // Persistent 72-hour Wave freshness memory so "Моя волна" doesn't repeat yesterday's tracks across sessions
 const WAVE_RECENT_KEY = 'ym_wave_recent_tracks';
@@ -808,12 +816,37 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     warmNeighborTracks: () => {
       const { queue, queueIndex, preResolvedUrls, repeat } = get();
       const candidates: TrackItem[] = [];
+      const coverCandidates: TrackItem[] = [];
+
       if (queue[queueIndex + 1]) {
         candidates.push(queue[queueIndex + 1]);
+        coverCandidates.push(queue[queueIndex + 1]);
       } else if (repeat === 'all' && queue.length > 1 && queue[0]) {
         candidates.push(queue[0]);
+        coverCandidates.push(queue[0]);
       }
-      if (queue[queueIndex - 1]) candidates.push(queue[queueIndex - 1]);
+
+      if (queue[queueIndex + 2]) {
+        coverCandidates.push(queue[queueIndex + 2]);
+      } else if (repeat === 'all' && queue.length > 2) {
+        const wrapIdx = (queueIndex + 2) % queue.length;
+        if (queue[wrapIdx]) coverCandidates.push(queue[wrapIdx]);
+      }
+
+      if (queue[queueIndex - 1]) {
+        candidates.push(queue[queueIndex - 1]);
+        coverCandidates.push(queue[queueIndex - 1]);
+      }
+
+      // Preload 200x200 & 600x600 covers + warm dynamic color palette LRU cache for instant 0ms switches
+      if (coverCandidates.length > 0) {
+        preloadTrackCovers(coverCandidates);
+        for (const neighbor of coverCandidates) {
+          if (neighbor?.cover_uri) {
+            void extractPaletteFromCover(formatCoverUrl(neighbor.cover_uri, '100x100'));
+          }
+        }
+      }
 
       for (const track of candidates) {
         if (!track?.id || preResolvedUrls[track.id]) continue;
@@ -1232,84 +1265,138 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     playNext: async () => {
-      const {
-        queue,
-        queueIndex,
-        repeat,
-        shuffle,
-        waveMode,
-        waveStationId,
-        waveModeId,
-        waveBatchId,
-        waveSessionId,
-        currentTrack,
-        currentTime,
-      } = get();
-
-      const durSec = currentTrack?.duration_ms ? currentTrack.duration_ms / 1000 : 180;
-      const isFinished = currentTime > 25 && currentTime >= durSec * 0.7;
-
-      flushCurrentPlayReport(isFinished ? 'finish' : 'skip');
-
-      // In Wave mode, report trackFinished or skip feedback
-      if (waveMode && currentTrack) {
-        recordWaveTrackHeard(currentTrack);
-        api
-          .sendRotorFeedback(
-            waveStationId,
-            waveBatchId,
-            currentTrack.id,
-            currentTrack.album_id,
-            isFinished ? 'trackFinished' : 'skip',
-            Math.max(1, currentTime),
-            waveSessionId || undefined
-          )
-          .catch(() => {});
+      const now = Date.now();
+      if (isAdvancing || now - lastSkipAtMs < SKIP_COOLDOWN_MS) {
+        return;
       }
+      lastSkipAtMs = now;
+      isAdvancing = true;
 
-      await advanceQueueAfterFeedback(queue, queueIndex, repeat, shuffle, waveMode, waveStationId, waveModeId, waveBatchId, waveSessionId, currentTrack);
+      try {
+        const {
+          queue,
+          queueIndex,
+          repeat,
+          shuffle,
+          waveMode,
+          waveStationId,
+          waveModeId,
+          waveBatchId,
+          waveSessionId,
+          currentTrack,
+          currentTime,
+        } = get();
+
+        const durSec = currentTrack?.duration_ms ? currentTrack.duration_ms / 1000 : 180;
+        const isFinished = currentTime > 25 && currentTime >= durSec * 0.7;
+
+        flushCurrentPlayReport(isFinished ? 'finish' : 'skip');
+
+        // In Wave mode, report trackFinished or skip feedback
+        if (waveMode && currentTrack) {
+          recordWaveTrackHeard(currentTrack);
+          api
+            .sendRotorFeedback(
+              waveStationId,
+              waveBatchId,
+              currentTrack.id,
+              currentTrack.album_id,
+              isFinished ? 'trackFinished' : 'skip',
+              Math.max(1, currentTime),
+              waveSessionId || undefined
+            )
+            .catch(() => {});
+        }
+
+        await advanceQueueAfterFeedback(
+          queue,
+          queueIndex,
+          repeat,
+          shuffle,
+          waveMode,
+          waveStationId,
+          waveModeId,
+          waveBatchId,
+          waveSessionId,
+          currentTrack
+        );
+      } finally {
+        isAdvancing = false;
+      }
     },
 
     handleTrackEnded: async () => {
-      const {
-        queue,
-        queueIndex,
-        repeat,
-        shuffle,
-        waveMode,
-        waveStationId,
-        waveModeId,
-        waveBatchId,
-        waveSessionId,
-        currentTrack,
-        currentTime,
-      } = get();
-
-      flushCurrentPlayReport('finish');
-
-      if (waveMode && currentTrack) {
-        recordWaveTrackHeard(currentTrack);
-        api
-          .sendRotorFeedback(
-            waveStationId,
-            waveBatchId,
-            currentTrack.id,
-            currentTrack.album_id,
-            'trackFinished',
-            Math.max(1, currentTime || (currentTrack.duration_ms ? currentTrack.duration_ms / 1000 : 30)),
-            waveSessionId || undefined
-          )
-          .catch(() => {});
+      const state = get();
+      const endedKey = `${latestPlayRequestId}:${state.currentTrack?.id || ''}`;
+      const now = Date.now();
+      if (isAdvancing || endedKey === lastHandledEndedKey || now - lastSkipAtMs < SKIP_COOLDOWN_MS) {
+        return;
       }
+      lastHandledEndedKey = endedKey;
+      lastSkipAtMs = now;
+      isAdvancing = true;
 
-      await advanceQueueAfterFeedback(queue, queueIndex, repeat, shuffle, waveMode, waveStationId, waveModeId, waveBatchId, waveSessionId, currentTrack);
+      try {
+        const {
+          queue,
+          queueIndex,
+          repeat,
+          shuffle,
+          waveMode,
+          waveStationId,
+          waveModeId,
+          waveBatchId,
+          waveSessionId,
+          currentTrack,
+          currentTime,
+        } = get();
+
+        flushCurrentPlayReport('finish');
+
+        if (waveMode && currentTrack) {
+          recordWaveTrackHeard(currentTrack);
+          api
+            .sendRotorFeedback(
+              waveStationId,
+              waveBatchId,
+              currentTrack.id,
+              currentTrack.album_id,
+              'trackFinished',
+              Math.max(1, currentTime || (currentTrack.duration_ms ? currentTrack.duration_ms / 1000 : 30)),
+              waveSessionId || undefined
+            )
+            .catch(() => {});
+        }
+
+        await advanceQueueAfterFeedback(
+          queue,
+          queueIndex,
+          repeat,
+          shuffle,
+          waveMode,
+          waveStationId,
+          waveModeId,
+          waveBatchId,
+          waveSessionId,
+          currentTrack
+        );
+      } finally {
+        isAdvancing = false;
+      }
     },
 
     playPrev: () => {
-      const { queue, queueIndex, currentTime } = get();
+      const now = Date.now();
+      if (isAdvancing || now - lastSkipAtMs < SKIP_COOLDOWN_MS) {
+        return;
+      }
+      lastSkipAtMs = now;
+
+      const { queue, queueIndex, currentTime, waveMode } = get();
+      const liveTime = getCurrentAudioTime() ?? currentTime;
 
       // If played more than 3 seconds, restart current track
-      if (currentTime > 3) {
+      if (liveTime > 3) {
         get().seek(0);
         return;
       }
@@ -1317,8 +1404,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (queue.length === 0) return;
 
       const prevIndex = Math.max(0, queueIndex - 1);
+      isAdvancing = true;
       set({ queueIndex: prevIndex });
-      get().playTrack(queue[prevIndex]);
+      Promise.resolve(get().playTrack(queue[prevIndex], undefined, undefined, waveMode))
+        .catch(() => {})
+        .finally(() => {
+          isAdvancing = false;
+        });
     },
 
     togglePlay: async () => {

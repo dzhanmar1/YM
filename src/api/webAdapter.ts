@@ -485,7 +485,7 @@ export async function clearCache(): Promise<void> {
     try {
       const keys = await caches.keys();
       for (const k of keys) {
-        if (k !== 'ym-pwa-v17') {
+        if (k !== 'ym-pwa-v18') {
           await caches.delete(k);
         }
       }

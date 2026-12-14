@@ -13,10 +13,48 @@ use crate::proxy;
 use crate::rotor;
 use futures_util::StreamExt;
 use std::io::Write;
+#[cfg(desktop)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 
-static MINI_VISIBLE: AtomicBool = AtomicBool::new(false);
+#[cfg(desktop)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SavedBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    is_maximized: bool,
+}
+
+#[cfg(desktop)]
+static SAVED_MAIN_BOUNDS: parking_lot::Mutex<Option<SavedBounds>> = parking_lot::Mutex::new(None);
+#[cfg(desktop)]
+static MINI_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(desktop, test))]
+fn is_valid_saved_bounds(x: i32, y: i32, width: u32, height: u32) -> bool {
+    width >= 600 && height >= 400 && x > -16000 && y > -16000
+}
+
+#[cfg(any(desktop, test))]
+fn clamp_rect_to_work_area(
+    desired_x: i32,
+    desired_y: i32,
+    rect_w: i32,
+    rect_h: i32,
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+    pad: i32,
+) -> (i32, i32) {
+    let min_x = work_x + pad;
+    let min_y = work_y + pad;
+    let max_x = (work_x + work_w - rect_w - pad).max(min_x);
+    let max_y = (work_y + work_h - rect_h - pad).max(min_y);
+    (desired_x.clamp(min_x, max_x), desired_y.clamp(min_y, max_y))
+}
 
 fn format_bytes_ru(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {
@@ -691,55 +729,112 @@ pub async fn cmd_download_release_asset(
     Ok(dest_path.to_string_lossy().to_string())
 }
 
-// ==================== WINDOW MANAGEMENT ====================
+// ==================== WINDOW MANAGEMENT (SINGLE-WINDOW MINI MODE) ====================
 
 pub fn show_mini_window_nonblocking(app: &AppHandle, width: Option<f64>, height: Option<f64>) {
     #[cfg(desktop)]
     {
         let app_handle = app.clone();
+        let emit_handle = app.clone();
         let w = width.unwrap_or(408.0).clamp(300.0, 520.0);
-        let h = height.unwrap_or(164.0).clamp(48.0, 560.0);
-        MINI_VISIBLE.store(true, Ordering::SeqCst);
+        let h = height.unwrap_or(164.0).clamp(54.0, 560.0);
 
         let _ = app.run_on_main_thread(move || {
-            if let Some(mini_win) = app_handle.get_webview_window("mini") {
-                let _ = mini_win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            if let Some(main_win) = app_handle.get_webview_window("main") {
+                let was_mini = MINI_ACTIVE.swap(true, Ordering::SeqCst);
+
+                if !was_mini {
+                    let was_minimized = main_win.is_minimized().unwrap_or(false);
+                    if was_minimized {
+                        let _ = main_win.unminimize();
+                    }
+                    let is_maximized = main_win.is_maximized().unwrap_or(false);
+                    let bounds = match (main_win.outer_position(), main_win.outer_size()) {
+                        (Ok(pos), Ok(size))
+                            if !was_minimized
+                                && is_valid_saved_bounds(pos.x, pos.y, size.width, size.height) =>
+                        {
+                            SavedBounds {
+                                x: pos.x,
+                                y: pos.y,
+                                width: size.width,
+                                height: size.height,
+                                is_maximized,
+                            }
+                        }
+                        _ => SavedBounds {
+                            x: 0,
+                            y: 0,
+                            width: 0,
+                            height: 0,
+                            is_maximized,
+                        },
+                    };
+                    *SAVED_MAIN_BOUNDS.lock() = Some(bounds);
+
+                    if is_maximized {
+                        let _ = main_win.unmaximize();
+                    }
+                }
+
+                let _ = main_win.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize {
+                    width: 300.0,
+                    height: 54.0,
+                })));
+                let _ = main_win.set_resizable(false);
+                let _ = main_win.set_always_on_top(true);
+                let _ = main_win.set_size(tauri::Size::Logical(tauri::LogicalSize {
                     width: w,
                     height: h,
                 }));
 
-                // Place cleanly near bottom-right of primary/current monitor
-                let mon_opt = mini_win
+                // Place neatly near bottom-right of current monitor (clamped inside work area)
+                let mon_opt = main_win
                     .current_monitor()
                     .ok()
                     .flatten()
-                    .or_else(|| mini_win.primary_monitor().ok().flatten());
+                    .or_else(|| main_win.primary_monitor().ok().flatten());
                 if let Some(monitor) = mon_opt {
-                    let scale = monitor.scale_factor();
-                    let mon_size = monitor.size();
-                    let mon_pos = monitor.position();
-                    let mon_w = mon_size.width as f64 / scale;
-                    let mon_h = mon_size.height as f64 / scale;
-                    let mon_x = mon_pos.x as f64 / scale;
-                    let mon_y = mon_pos.y as f64 / scale;
+                    let work = monitor.work_area();
+                    let scale = monitor.scale_factor().max(0.5);
+                    let phys_w = (w * scale).round() as i32;
+                    let phys_h = (h * scale).round() as i32;
+                    let margin = (18.0 * scale).round() as i32;
+                    let pad = (8.0 * scale).round() as i32;
 
-                    let init_x = (mon_x + mon_w - w - 20.0).max(mon_x + 8.0);
-                    let init_y = (mon_y + mon_h - h - 64.0).max(mon_y + 8.0);
-                    let _ = mini_win.set_position(tauri::Position::Logical(
-                        tauri::LogicalPosition { x: init_x, y: init_y },
+                    let desired_x = work.position.x + work.size.width as i32 - phys_w - margin;
+                    let desired_y = work.position.y + work.size.height as i32 - phys_h - margin;
+                    let (target_x, target_y) = clamp_rect_to_work_area(
+                        desired_x,
+                        desired_y,
+                        phys_w,
+                        phys_h,
+                        work.position.x,
+                        work.position.y,
+                        work.size.width as i32,
+                        work.size.height as i32,
+                        pad,
+                    );
+
+                    let _ = main_win.set_position(tauri::Position::Physical(
+                        tauri::PhysicalPosition {
+                            x: target_x,
+                            y: target_y,
+                        },
                     ));
                 }
 
-                let _ = mini_win.set_always_on_top(true);
-                let _ = mini_win.unminimize();
-                let _ = mini_win.show();
-                let _ = mini_win.set_focus();
-                let _ = mini_win.emit("mini-show", ());
+                let _ = main_win.unminimize();
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
             }
-            if let Some(main_win) = app_handle.get_webview_window("main") {
-                let _ = main_win.emit("mini-visibility", true);
-                let _ = main_win.hide();
-            }
+
+            // Emit outside Win32 sizing/focus calls via async runtime to guarantee zero re-entrancy
+            tauri::async_runtime::spawn(async move {
+                if let Some(main_win) = emit_handle.get_webview_window("main") {
+                    let _ = main_win.emit("mini-mode-changed", true);
+                }
+            });
         });
     }
     #[cfg(not(desktop))]
@@ -752,20 +847,101 @@ pub fn restore_main_window_nonblocking(app: &AppHandle) {
     #[cfg(desktop)]
     {
         let app_handle = app.clone();
-        MINI_VISIBLE.store(false, Ordering::SeqCst);
+        let emit_handle = app.clone();
 
         let _ = app.run_on_main_thread(move || {
-            if let Some(mini_win) = app_handle.get_webview_window("mini") {
-                let _ = mini_win.emit("mini-hide", ());
-                let _ = mini_win.hide();
-            }
+            let was_mini = MINI_ACTIVE.swap(false, Ordering::SeqCst);
+
             if let Some(main_win) = app_handle.get_webview_window("main") {
-                let _ = main_win.emit("mini-visibility", false);
+                let mut should_maximize = false;
+
+                if was_mini {
+                    let _ = main_win.set_always_on_top(false);
+                    let _ = main_win.set_resizable(true);
+                    let _ = main_win.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize {
+                        width: 900.0,
+                        height: 600.0,
+                    })));
+
+                    let saved = SAVED_MAIN_BOUNDS.lock().take();
+                    match saved {
+                        Some(bounds) if bounds.is_maximized => {
+                            let _ = main_win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                                width: 1200.0,
+                                height: 780.0,
+                            }));
+                            if is_valid_saved_bounds(bounds.x, bounds.y, bounds.width, bounds.height)
+                            {
+                                let _ = main_win.set_position(tauri::Position::Physical(
+                                    tauri::PhysicalPosition {
+                                        x: bounds.x + 80,
+                                        y: bounds.y + 80,
+                                    },
+                                ));
+                            } else {
+                                let _ = main_win.center();
+                            }
+                            should_maximize = true;
+                        }
+                        Some(bounds)
+                            if is_valid_saved_bounds(
+                                bounds.x,
+                                bounds.y,
+                                bounds.width,
+                                bounds.height,
+                            ) =>
+                        {
+                            let _ = main_win.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                                width: bounds.width,
+                                height: bounds.height,
+                            }));
+                            let _ = main_win.set_position(tauri::Position::Physical(
+                                tauri::PhysicalPosition {
+                                    x: bounds.x,
+                                    y: bounds.y,
+                                },
+                            ));
+                        }
+                        _ => {
+                            let _ = main_win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                                width: 1200.0,
+                                height: 780.0,
+                            }));
+                            let _ = main_win.center();
+                        }
+                    }
+                }
+
                 let _ = main_win.unminimize();
                 let _ = main_win.show();
+                if should_maximize {
+                    let _ = main_win.maximize();
+                }
                 let _ = main_win.set_focus();
             }
+
+            // Emit outside Win32 calls via async runtime so UI swaps cleanly after bounds are restored
+            tauri::async_runtime::spawn(async move {
+                if let Some(main_win) = emit_handle.get_webview_window("main") {
+                    let _ = main_win.emit("mini-mode-changed", false);
+                }
+            });
         });
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+    }
+}
+
+pub fn toggle_mini_window_nonblocking(app: &AppHandle) {
+    #[cfg(desktop)]
+    {
+        if MINI_ACTIVE.load(Ordering::SeqCst) {
+            restore_main_window_nonblocking(app);
+        } else {
+            show_mini_window_nonblocking(app, None, None);
+        }
     }
     #[cfg(not(desktop))]
     {
@@ -811,21 +987,8 @@ pub async fn cmd_mini_action(
 
 #[tauri::command]
 pub async fn cmd_emit_player_state(app: AppHandle, state_json: String) -> Result<(), String> {
-    if !MINI_VISIBLE.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-    let val: serde_json::Value = serde_json::from_str(&state_json)
-        .map_err(|e| e.to_string())?;
-    #[cfg(desktop)]
-    {
-        if let Some(mini_win) = app.get_webview_window("mini") {
-            let _ = mini_win.emit("player-state", &val);
-        }
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app.emit("player-state", &val);
-    }
+    // No-op in single-window mini mode (MiniPlayerView reads Zustand stores directly with 0ms latency)
+    let _ = (app, state_json);
     Ok(())
 }
 
@@ -835,23 +998,8 @@ pub async fn cmd_emit_player_time(
     current_time: f64,
     active_line_index: i32,
 ) -> Result<(), String> {
-    if !MINI_VISIBLE.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-    let payload = serde_json::json!({
-        "currentTime": current_time,
-        "activeLineIndex": active_line_index,
-    });
-    #[cfg(desktop)]
-    {
-        if let Some(mini_win) = app.get_webview_window("mini") {
-            let _ = mini_win.emit("player-time", &payload);
-        }
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = app.emit("player-time", &payload);
-    }
+    // No-op in single-window mini mode
+    let _ = (app, current_time, active_line_index);
     Ok(())
 }
 
@@ -861,9 +1009,12 @@ pub async fn cmd_resize_mini(app: AppHandle, width: f64, height: f64) -> Result<
     {
         let app_handle = app.clone();
         let w = width.clamp(300.0, 520.0);
-        let h = height.clamp(48.0, 560.0);
+        let h = height.clamp(54.0, 560.0);
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_handle.get_webview_window("mini") {
+            if !MINI_ACTIVE.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(win) = app_handle.get_webview_window("main") {
                 let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
                     width: w,
                     height: h,
@@ -888,28 +1039,68 @@ pub async fn cmd_resize_mini_anchored(
     {
         let app_handle = app.clone();
         let w = width.clamp(300.0, 520.0);
-        let h = height.clamp(48.0, 560.0);
+        let h = height.clamp(54.0, 560.0);
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_handle.get_webview_window("mini") {
-                let factor = win.scale_factor().unwrap_or(1.0);
+            if !MINI_ACTIVE.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+                let new_phys_w = (w * scale).round() as i32;
+                let new_phys_h = (h * scale).round() as i32;
+
                 if let (Ok(curr_pos), Ok(curr_size)) = (win.outer_position(), win.outer_size()) {
-                    let curr_logical_w = curr_size.width as f64 / factor;
-                    let curr_logical_h = curr_size.height as f64 / factor;
-                    let curr_logical_x = curr_pos.x as f64 / factor;
-                    let curr_logical_y = curr_pos.y as f64 / factor;
+                    let anchor_right = curr_pos.x + curr_size.width as i32;
+                    let anchor_bottom = curr_pos.y + curr_size.height as i32;
+                    let mut new_x = anchor_right - new_phys_w;
+                    let mut new_y = anchor_bottom - new_phys_h;
 
-                    let new_logical_y = (curr_logical_y + (curr_logical_h - h)).max(8.0);
-                    let new_logical_x = (curr_logical_x + (curr_logical_w - w)).max(8.0);
+                    if let Some(monitor) = win
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .or_else(|| win.primary_monitor().ok().flatten())
+                    {
+                        let work = monitor.work_area();
+                        let pad = (8.0 * scale).round() as i32;
+                        (new_x, new_y) = clamp_rect_to_work_area(
+                            new_x,
+                            new_y,
+                            new_phys_w,
+                            new_phys_h,
+                            work.position.x,
+                            work.position.y,
+                            work.size.width as i32,
+                            work.size.height as i32,
+                            pad,
+                        );
+                    }
 
-                    let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-                        x: new_logical_x,
-                        y: new_logical_y,
+                    let is_growing = new_phys_h > curr_size.height as i32
+                        || new_phys_w > curr_size.width as i32;
+                    if is_growing {
+                        let _ = win.set_position(tauri::Position::Physical(
+                            tauri::PhysicalPosition { x: new_x, y: new_y },
+                        ));
+                        let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                            width: w,
+                            height: h,
+                        }));
+                    } else {
+                        let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                            width: w,
+                            height: h,
+                        }));
+                        let _ = win.set_position(tauri::Position::Physical(
+                            tauri::PhysicalPosition { x: new_x, y: new_y },
+                        ));
+                    }
+                } else {
+                    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                        width: w,
+                        height: h,
                     }));
                 }
-                let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
-                    width: w,
-                    height: h,
-                }));
             }
         });
     }
@@ -1288,7 +1479,7 @@ pub async fn cmd_get_album_meta(
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer_semver;
+    use super::{clamp_rect_to_work_area, is_newer_semver, is_valid_saved_bounds};
 
     #[test]
     fn test_semver_comparison() {
@@ -1298,5 +1489,29 @@ mod tests {
         assert!(!is_newer_semver("0.2.0", "0.2.0"));
         assert!(!is_newer_semver("0.2.1", "0.2.0"));
         assert!(!is_newer_semver("0.2.0", "0.2.0-beta.1"));
+    }
+
+    #[test]
+    fn test_saved_bounds_validation() {
+        assert!(is_valid_saved_bounds(100, 100, 1200, 780));
+        // Secondary monitor to the left uses negative coordinates
+        assert!(is_valid_saved_bounds(-1920, 40, 1280, 800));
+        // Reject Windows minimized sentinel (-32000, -32000) and undersized rects
+        assert!(!is_valid_saved_bounds(-32000, -32000, 160, 28));
+        assert!(!is_valid_saved_bounds(100, 100, 408, 164));
+    }
+
+    #[test]
+    fn test_clamp_rect_to_work_area_multi_monitor() {
+        // Primary 1920x1040 work area (taskbar excluded)
+        assert_eq!(
+            clamp_rect_to_work_area(1600, 900, 408, 436, 0, 0, 1920, 1040, 8),
+            (1504, 596)
+        );
+        // Left secondary monitor (-1920..0)
+        assert_eq!(
+            clamp_rect_to_work_area(-2000, -50, 408, 164, -1920, 0, 1920, 1040, 8),
+            (-1912, 8)
+        );
     }
 }

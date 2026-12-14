@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+    tags:
+      - 'v*'
     paths-ignore:
       - 'README.md'
       - '.gitignore'
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -27,7 +32,7 @@ jobs:
         run: |
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          
+
           # Accept SDK licenses
           yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
@@ -38,7 +43,7 @@ jobs:
             yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.3.11579264"
             NDK_PATH="/usr/local/lib/android/sdk/ndk/26.3.11579264"
           fi
-          
+
           echo "NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
           echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
           echo "Selected NDK at: $NDK_PATH"
@@ -63,14 +68,48 @@ jobs:
             npx tauri android init --ci
           fi
 
+      - name: Apply YM Native Android Overlays
+        run: node scripts/apply-android-overlays.mjs
+
       - name: Build Android APK (Debug - ready to install)
         run: npx tauri android build --debug --apk --target aarch64 --ci
         env:
           NDK_HOME: ${{ env.NDK_HOME }}
 
+      - name: Package APK with versioned filename
+        run: |
+          mkdir -p dist-apk
+          APK_SOURCE=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+          if [ -z "$APK_SOURCE" ]; then
+            echo "No built APK found under src-tauri/gen/android/app/build/outputs/apk" >&2
+            exit 1
+          fi
+          APP_VERSION=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            APK_TAG="${GITHUB_REF_NAME}"
+          else
+            APK_TAG="v${APP_VERSION}"
+          fi
+          OUT_APK="dist-apk/YM-Android-${APK_TAG}-arm64.apk"
+          cp "$APK_SOURCE" "$OUT_APK"
+          echo "Packaged APK: $OUT_APK"
+          ls -lh "$OUT_APK"
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: YM-Android-APK
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist-apk/*.apk
           retention-days: 14
+
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: YM Desktop ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          files: dist-apk/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

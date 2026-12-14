@@ -1,0 +1,42 @@
+<!-- Reference template applied idempotently by scripts/apply-android-overlays.mjs -->
+<!-- Permissions injected under <manifest> -->
+<!--
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+-->
+
+<!-- Components injected inside <application> -->
+        <!-- YM_ANDROID_OVERLAY_START -->
+        <service
+            android:name=".YmMediaService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".YmPlayerWidgetProvider"
+            android:exported="true"
+            android:label="@string/ym_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ym_player_widget_info" />
+        </receiver>
+        <!-- YM_ANDROID_OVERLAY_END -->

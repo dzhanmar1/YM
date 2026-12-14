@@ -101,7 +101,7 @@ pub fn run() {
                                 restore_main_window_nonblocking(app);
                             }
                             "toggle_mini" => {
-                                show_mini_window_nonblocking(app, None, None);
+                                toggle_mini_window_nonblocking(app);
                             }
                             "quit" => {
                                 app.exit(0);
@@ -120,16 +120,6 @@ pub fn run() {
                             }
                         })
                         .build(app)?;
-                }
-
-                if let Some(mini) = app.get_webview_window("mini") {
-                    let app_handle = app.handle().clone();
-                    mini.on_window_event(move |event| {
-                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                            api.prevent_close();
-                            restore_main_window_nonblocking(&app_handle);
-                        }
-                    });
                 }
             }
 

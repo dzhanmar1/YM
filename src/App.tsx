@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Loader2, WifiOff, ChevronLeft } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
@@ -15,6 +16,7 @@ import { WhatsNewModal } from './components/WhatsNewModal';
 import { YearRecapModal } from './components/YearRecapModal';
 import { ZenStageModal } from './components/ZenStageModal';
 import { WinterSnowOverlay } from './components/WinterSnowOverlay';
+import { MiniPlayerView } from './components/MiniPlayerView';
 import { BottomNav } from './components/mobile/BottomNav';
 import { MobileMiniPlayer } from './components/mobile/MobileMiniPlayer';
 import { LandingPage } from './pages/LandingPage';
@@ -32,7 +34,7 @@ import { usePlayerStore } from './store/playerStore';
 import { useNavigationStore, getActiveRouteKey } from './store/navigationStore';
 import { useUpdaterStore } from './store/updaterStore';
 import { useCensorStore } from './store/censorStore';
-import { useIsMobile } from './hooks/useIsMobile';
+import { useViewportMode } from './hooks/useIsMobile';
 import { useDynamicAccent } from './hooks/useDynamicAccent';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useRedWatchBridge } from './hooks/useRedWatchBridge';
@@ -51,8 +53,10 @@ function findVerticalScrollContainer(root: HTMLElement | null): HTMLElement | nu
 }
 
 export function App() {
-  const isMobile = useIsMobile();
+  const { isMobile, isMobileLandscape } = useViewportMode();
   const currentTrackCover = usePlayerStore((s) => s.currentTrack?.cover_uri);
+  const hasCurrentTrack = usePlayerStore((s) => Boolean(s.currentTrack));
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const dynamicAccentEnabled = useWindowStore((s) => s.dynamicAccentEnabled);
   useDynamicAccent(currentTrackCover, dynamicAccentEnabled);
   useKeyboardShortcuts();
@@ -75,6 +79,9 @@ export function App() {
   const setNowPlayingOpen = useWindowStore((s) => s.setNowPlayingOpen);
   const zenStageOpen = useWindowStore((s) => s.zenStageOpen);
   const setZenStageOpen = useWindowStore((s) => s.setZenStageOpen);
+  const landscapeAutoZen = useWindowStore((s) => s.landscapeAutoZen);
+  const desktopMiniMode = useWindowStore((s) => s.desktopMiniMode);
+  const setDesktopMiniMode = useWindowStore((s) => s.setDesktopMiniMode);
   const winterSnowEnabled = useWindowStore((s) => s.winterSnowEnabled);
   const settingsOpen = useWindowStore((s) => s.settingsOpen);
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
@@ -94,6 +101,85 @@ export function App() {
     activeRootTab === 'collection' || activeRootTab === 'search' ? activeRootTab : 'landing';
   const topDetail = stack.length > 0 ? stack[stack.length - 1] : null;
   const activeRouteKey = getActiveRouteKey(activeRootTab, stack);
+
+  // Sync single-window Desktop Mini-Player mode with Rust backend ('mini-mode-changed')
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    listen<boolean>('mini-mode-changed', (event) => {
+      if (!active) return;
+      setDesktopMiniMode(Boolean(event.payload));
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [setDesktopMiniMode]);
+
+  // Auto-Zen on phone landscape rotation (with manual-dismiss respect until next portrait->landscape cycle)
+  const isDesktopTauri =
+    isTauri() &&
+    typeof navigator !== 'undefined' &&
+    !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const prevLandscapeRef = useRef(isMobileLandscape);
+  const autoOpenedByLandscapeRef = useRef(false);
+  const userDismissedInLandscapeRef = useRef(false);
+
+  // Detect manual exit from Zen while still in landscape
+  useEffect(() => {
+    if (isDesktopTauri) return;
+    if (isMobileLandscape && !zenStageOpen && autoOpenedByLandscapeRef.current) {
+      autoOpenedByLandscapeRef.current = false;
+      userDismissedInLandscapeRef.current = true;
+    }
+  }, [isDesktopTauri, isMobileLandscape, zenStageOpen]);
+
+  // Handle portrait <-> landscape transitions
+  useEffect(() => {
+    const wasLandscape = prevLandscapeRef.current;
+    prevLandscapeRef.current = isMobileLandscape;
+
+    if (isDesktopTauri || desktopMiniMode || !status?.authenticated) return;
+
+    if (!wasLandscape && isMobileLandscape) {
+      userDismissedInLandscapeRef.current = false;
+      if (
+        landscapeAutoZen &&
+        isPlaying &&
+        !useWindowStore.getState().zenStageOpen
+      ) {
+        autoOpenedByLandscapeRef.current = true;
+        setZenStageOpen(true);
+      }
+    } else if (wasLandscape && !isMobileLandscape) {
+      userDismissedInLandscapeRef.current = false;
+      if (autoOpenedByLandscapeRef.current) {
+        autoOpenedByLandscapeRef.current = false;
+        if (useWindowStore.getState().zenStageOpen) {
+          setZenStageOpen(false);
+        }
+      }
+    }
+  }, [
+    isDesktopTauri,
+    isMobileLandscape,
+    landscapeAutoZen,
+    isPlaying,
+    desktopMiniMode,
+    status?.authenticated,
+    setZenStageOpen,
+  ]);
 
   // Refs for scroll preservation across per-tab stacks and root views
   const mainRef = useRef<HTMLElement | null>(null);
@@ -160,11 +246,11 @@ export function App() {
       mainEl.removeEventListener('scroll', handleScrollCapture, { capture: true });
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [getActiveContainerElement, status?.authenticated]);
+  }, [getActiveContainerElement, status?.authenticated, desktopMiniMode]);
 
   // Restore scroll position on tab switch or stack pop/push
   useLayoutEffect(() => {
-    if (!status?.authenticated) return;
+    if (!status?.authenticated || desktopMiniMode) return;
     const savedTop = useNavigationStore.getState().getScrollPosition(activeRouteKey);
     const applyScroll = () => {
       const container = getActiveContainerElement();
@@ -182,7 +268,7 @@ export function App() {
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [activeRouteKey, transitionKey, getActiveContainerElement, status?.authenticated]);
+  }, [activeRouteKey, transitionKey, getActiveContainerElement, status?.authenticated, desktopMiniMode]);
 
   // Smooth scroll-to-top when user taps the already active root tab at root
   useEffect(() => {
@@ -244,7 +330,7 @@ export function App() {
     // Non-blocking background initialization of FckCensor DB (uses 6h localStorage cache)
     useCensorStore.getState().initDb().catch(() => {});
 
-    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.6.1';
+    const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.7.0';
     try {
       const lastSeen = localStorage.getItem('ym_last_seen_version');
       if (lastSeen && lastSeen !== currentVersion) {
@@ -316,6 +402,8 @@ export function App() {
   // Keyboard / Hardware Back & Alt+Left/Right Navigation
   const handleNavigationKey = useCallback(
     (e: KeyboardEvent) => {
+      if (isTauri() && useWindowStore.getState().desktopMiniMode) return;
+
       if (e.altKey && e.code === 'ArrowLeft') {
         e.preventDefault();
         goBack();
@@ -404,7 +492,8 @@ export function App() {
     (e: React.TouchEvent) => {
       if (!isMobile || stack.length === 0 || e.touches.length !== 1) return;
       const touch = e.touches[0];
-      if (touch.clientX > 28) return;
+      const stageLeft = detailStageRef.current?.getBoundingClientRect().left ?? 0;
+      if (touch.clientX - stageLeft > 28) return;
 
       if (swipeTimerRef.current) {
         window.clearTimeout(swipeTimerRef.current);
@@ -547,204 +636,234 @@ export function App() {
     setRootTab(tab);
   };
 
+  const isDesktopMini = isTauri() && desktopMiniMode;
   const showWinterAtmosphere = winterSnowEnabled && !zenStageOpen;
   const peekRootUnderSwipe = isEdgeSwiping && stack.length === 1;
 
   return (
-    <div
-      className={`flex flex-col h-[100dvh] w-screen overflow-hidden bg-dark-surface text-dark-on-surface relative select-none ${
-        showWinterAtmosphere ? 'ym-winter-frost' : ''
-      }`}
-    >
-      {showWinterAtmosphere && (
-        <>
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed top-0 left-0 right-0 h-[2px] z-[46] ym-shell-frost"
-          />
-          <WinterSnowOverlay />
-        </>
-      )}
-
-      {/* Subtle Dynamic Cover Ambient Top Glow (Zero-blur GPU gradient) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 right-0 h-[280px] z-0"
-        style={{
-          background:
-            'radial-gradient(ellipse 68% 100% at 50% 0%, rgba(var(--dynamic-accent-rgb), 0.16) 0%, transparent 72%)',
-        }}
-      />
-
-      {/* Invisible Audio Engine & Background State Sync */}
+    <>
+      {/* Permanently Mounted Audio Engine & Background State Sync (audio never interrupts in Mini Mode) */}
       <AudioEngine />
 
-      {/* Desktop Frameless TitleBar */}
-      {!isMobile && (
-        <TitleBar
-          currentTab={currentTab}
-          onSelectTab={handleSelectTab}
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-        />
-      )}
-
-      {/* Offline Status Banner */}
-      {isOffline && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 text-amber-200 px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 shrink-0 pt-[calc(6px+var(--sat,0px))] md:pt-1.5 relative z-20">
-          <WifiOff size={13} />
-          <span>Нет подключения к интернету — часть функций ограничена</span>
-        </div>
-      )}
-
-      {/* WORKSPACE SHELL: Desktop Left Sidebar + Main Viewport */}
-      <div className="flex-1 min-h-0 flex overflow-hidden relative z-10">
-        {!isMobile && (
-          <Sidebar currentTab={currentTab} onSelectTab={handleSelectTab} />
-        )}
-
-        {/* MAIN VIEWPORT (Mounted Root Tabs + Per-Tab Animated Stack Detail View) */}
-        <main
-          ref={mainRef}
-          className="flex-1 min-w-0 min-h-0 h-full overflow-hidden relative bg-transparent"
+      {isDesktopMini ? (
+        <MiniPlayerView />
+      ) : (
+        <div
+          className={`flex flex-col h-[100dvh] w-screen overflow-hidden overflow-x-clip bg-dark-surface text-dark-on-surface relative select-none ${
+            showWinterAtmosphere ? 'ym-winter-frost' : ''
+          }`}
         >
-          <div
-            ref={landingViewRef}
-            className={`spa-view ${
-              currentTab === 'landing' && (!topDetail || peekRootUnderSwipe)
-                ? !topDetail && direction === 'tab'
-                  ? 'nav-enter-tab'
-                  : ''
-                : 'inactive'
-            }`}
-            aria-hidden={currentTab !== 'landing' || Boolean(topDetail)}
-          >
-            <LandingPage
-              onSelectTab={handleSelectTab}
-              isActive={currentTab === 'landing' && !topDetail}
-            />
-          </div>
-
-          <div
-            ref={collectionViewRef}
-            className={`spa-view ${
-              currentTab === 'collection' && (!topDetail || peekRootUnderSwipe)
-                ? !topDetail && direction === 'tab'
-                  ? 'nav-enter-tab'
-                  : ''
-                : 'inactive'
-            }`}
-            aria-hidden={currentTab !== 'collection' || Boolean(topDetail)}
-          >
-            <CollectionPage
-              onSelectTab={handleSelectTab}
-              isActive={currentTab === 'collection' && !topDetail}
-            />
-          </div>
-
-          <div
-            ref={searchViewRef}
-            className={`spa-view ${
-              currentTab === 'search' && (!topDetail || peekRootUnderSwipe)
-                ? !topDetail && direction === 'tab'
-                  ? 'nav-enter-tab'
-                  : ''
-                : 'inactive'
-            }`}
-            aria-hidden={currentTab !== 'search' || Boolean(topDetail)}
-          >
-            <SearchPage
-              query={searchQuery}
-              onQueryChange={setSearchQuery}
-              isActive={currentTab === 'search' && !topDetail}
-            />
-          </div>
-
-          {/* Left-edge Swipe-Back Scrim & Tactile Chevron Feedback */}
-          {topDetail && isEdgeSwiping && (
+          {showWinterAtmosphere && (
             <>
               <div
-                ref={edgeScrimRef}
                 aria-hidden="true"
-                className="absolute inset-0 z-[9] bg-black pointer-events-none"
-                style={{ opacity: 0.45 }}
+                className="pointer-events-none fixed top-0 left-0 right-0 h-[2px] z-[46] ym-shell-frost"
               />
-              <div
-                ref={edgeIndicatorRef}
-                aria-hidden="true"
-                className="absolute left-2 top-1/2 z-[12] w-9 h-9 rounded-full glass-surface flex items-center justify-center text-white pointer-events-none shadow-xl"
-                style={{ opacity: 0, transform: 'translate3d(0, -50%, 0) scale(0.8)' }}
-              >
-                <ChevronLeft size={18} />
-              </div>
+              <WinterSnowOverlay />
             </>
           )}
 
-          {/* Active Detail Route from Current Tab's Navigation Stack */}
-          {topDetail && (
-            <div
-              ref={detailStageRef}
-              key={`${activeRootTab}:${transitionKey}`}
-              onTouchStart={handleDetailTouchStart}
-              onTouchMove={handleDetailTouchMove}
-              onTouchEnd={handleDetailTouchEnd}
-              onTouchCancel={handleDetailTouchEnd}
-              className={`absolute inset-0 z-10 bg-dark-surface overflow-y-auto no-scrollbar ${
-                isEdgeSwiping ? 'ym-edge-swipe-stage' : ''
-              } ${
-                direction === 'backward'
-                  ? 'nav-enter-backward'
-                  : direction === 'tab'
-                  ? 'nav-enter-tab'
-                  : 'nav-enter-forward'
-              }`}
-            >
-              {topDetail.type === 'playlist' && (
-                <PlaylistPage
-                  uid={topDetail.uid}
-                  kind={topDetail.kind}
-                  title={topDetail.title}
-                  coverUri={topDetail.coverUri}
-                />
-              )}
-              {topDetail.type === 'artist' && (
-                <ArtistPage artistId={topDetail.artistId} name={topDetail.name} />
-              )}
-              {topDetail.type === 'album' && (
-                <AlbumPage albumId={topDetail.albumId} title={topDetail.title} />
-              )}
-              {topDetail.type === 'history' && <HistoryPage />}
+          {/* Subtle Dynamic Cover Ambient Top Glow (Zero-blur GPU gradient) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 right-0 h-[280px] z-0"
+            style={{
+              background:
+                'radial-gradient(ellipse 68% 100% at 50% 0%, rgba(var(--dynamic-accent-rgb), 0.16) 0%, transparent 72%)',
+            }}
+          />
+
+          {/* Desktop Frameless TitleBar */}
+          {!isMobile && (
+            <TitleBar
+              currentTab={currentTab}
+              onSelectTab={handleSelectTab}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+            />
+          )}
+
+          {/* Offline Status Banner */}
+          {isOffline && (
+            <div className="bg-amber-500/15 border-b border-amber-500/30 text-amber-200 px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 shrink-0 pt-[calc(6px+var(--sat,0px))] md:pt-1.5 relative z-20">
+              <WifiOff size={13} />
+              <span>Нет подключения к интернету — часть функций ограничена</span>
             </div>
           )}
-        </main>
-      </div>
 
-      {/* FOOTER: Mobile 2-Tier Floating Dock vs Desktop Glass PlayerDock */}
-      {isMobile ? (
-        <div className="fixed bottom-0 left-0 right-0 z-30 w-full max-w-lg mx-auto px-4 pb-[calc(14px+var(--sab,0px))] pt-3 bg-gradient-to-t from-dark-surface via-dark-surface/90 to-transparent pointer-events-none">
-          <div className="flex flex-col gap-gutter-sm pointer-events-auto">
-            <MobileMiniPlayer />
-            <BottomNav currentTab={currentTab} onSelectTab={handleSelectTab} />
+          {/* WORKSPACE SHELL: Desktop Left Sidebar OR Mobile Landscape Left Rail + Main Viewport */}
+          <div className="flex-1 min-h-0 flex overflow-hidden relative z-10">
+            {!isMobile && (
+              <Sidebar currentTab={currentTab} onSelectTab={handleSelectTab} />
+            )}
+
+            {isMobileLandscape && (
+              <BottomNav
+                variant="rail"
+                currentTab={currentTab}
+                onSelectTab={handleSelectTab}
+              />
+            )}
+
+            {/* MAIN VIEWPORT CONTAINER */}
+            <div
+              className={`flex-1 min-w-0 min-h-0 h-full flex flex-col relative overflow-hidden ${
+                isMobileLandscape ? 'pr-[var(--sar,0px)]' : ''
+              }`}
+            >
+              <main
+                ref={mainRef}
+                className="flex-1 min-w-0 min-h-0 h-full overflow-hidden relative bg-transparent"
+              >
+                <div
+                  ref={landingViewRef}
+                  className={`spa-view ${
+                    currentTab === 'landing' && (!topDetail || peekRootUnderSwipe)
+                      ? !topDetail && direction === 'tab'
+                        ? 'nav-enter-tab'
+                        : ''
+                      : 'inactive'
+                  }`}
+                  aria-hidden={currentTab !== 'landing' || Boolean(topDetail)}
+                >
+                  <LandingPage
+                    onSelectTab={handleSelectTab}
+                    isActive={currentTab === 'landing' && !topDetail}
+                  />
+                </div>
+
+                <div
+                  ref={collectionViewRef}
+                  className={`spa-view ${
+                    currentTab === 'collection' && (!topDetail || peekRootUnderSwipe)
+                      ? !topDetail && direction === 'tab'
+                        ? 'nav-enter-tab'
+                        : ''
+                      : 'inactive'
+                  }`}
+                  aria-hidden={currentTab !== 'collection' || Boolean(topDetail)}
+                >
+                  <CollectionPage
+                    onSelectTab={handleSelectTab}
+                    isActive={currentTab === 'collection' && !topDetail}
+                  />
+                </div>
+
+                <div
+                  ref={searchViewRef}
+                  className={`spa-view ${
+                    currentTab === 'search' && (!topDetail || peekRootUnderSwipe)
+                      ? !topDetail && direction === 'tab'
+                        ? 'nav-enter-tab'
+                        : ''
+                      : 'inactive'
+                  }`}
+                  aria-hidden={currentTab !== 'search' || Boolean(topDetail)}
+                >
+                  <SearchPage
+                    query={searchQuery}
+                    onQueryChange={setSearchQuery}
+                    isActive={currentTab === 'search' && !topDetail}
+                  />
+                </div>
+
+                {/* Left-edge Swipe-Back Scrim & Tactile Chevron Feedback */}
+                {topDetail && isEdgeSwiping && (
+                  <>
+                    <div
+                      ref={edgeScrimRef}
+                      aria-hidden="true"
+                      className="absolute inset-0 z-[9] bg-black pointer-events-none"
+                      style={{ opacity: 0.45 }}
+                    />
+                    <div
+                      ref={edgeIndicatorRef}
+                      aria-hidden="true"
+                      className="absolute left-2 top-1/2 z-[12] w-9 h-9 rounded-full glass-surface flex items-center justify-center text-white pointer-events-none shadow-xl"
+                      style={{ opacity: 0, transform: 'translate3d(0, -50%, 0) scale(0.8)' }}
+                    >
+                      <ChevronLeft size={18} />
+                    </div>
+                  </>
+                )}
+
+                {/* Active Detail Route from Current Tab's Navigation Stack */}
+                {topDetail && (
+                  <div
+                    ref={detailStageRef}
+                    key={`${activeRootTab}:${transitionKey}`}
+                    onTouchStart={handleDetailTouchStart}
+                    onTouchMove={handleDetailTouchMove}
+                    onTouchEnd={handleDetailTouchEnd}
+                    onTouchCancel={handleDetailTouchEnd}
+                    className={`absolute inset-0 z-10 bg-dark-surface overflow-y-auto no-scrollbar ${
+                      isEdgeSwiping ? 'ym-edge-swipe-stage' : ''
+                    } ${
+                      direction === 'backward'
+                        ? 'nav-enter-backward'
+                        : direction === 'tab'
+                        ? 'nav-enter-tab'
+                        : 'nav-enter-forward'
+                    }`}
+                  >
+                    {topDetail.type === 'playlist' && (
+                      <PlaylistPage
+                        uid={topDetail.uid}
+                        kind={topDetail.kind}
+                        title={topDetail.title}
+                        coverUri={topDetail.coverUri}
+                      />
+                    )}
+                    {topDetail.type === 'artist' && (
+                      <ArtistPage artistId={topDetail.artistId} name={topDetail.name} />
+                    )}
+                    {topDetail.type === 'album' && (
+                      <AlbumPage albumId={topDetail.albumId} title={topDetail.title} />
+                    )}
+                    {topDetail.type === 'history' && <HistoryPage />}
+                  </div>
+                )}
+              </main>
+
+              {/* Mobile Landscape Compact Floating Mini-Player (clear of left rail) */}
+              {isMobileLandscape && hasCurrentTrack && (
+                <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-30 px-3 pb-[max(8px,var(--sab,0px))] pt-2 bg-gradient-to-t from-dark-surface via-dark-surface/85 to-transparent">
+                  <div className="max-w-2xl mx-auto pointer-events-auto">
+                    <MobileMiniPlayer compact />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* FOOTER: Mobile Portrait 2-Tier Floating Dock vs Desktop Glass PlayerDock */}
+          {isMobile && !isMobileLandscape ? (
+            <div className="fixed bottom-0 left-0 right-0 z-30 w-full max-w-lg mx-auto px-4 pb-[calc(14px+var(--sab,0px))] pt-3 bg-gradient-to-t from-dark-surface via-dark-surface/90 to-transparent pointer-events-none">
+              <div className="flex flex-col gap-gutter-sm pointer-events-auto">
+                <MobileMiniPlayer />
+                <BottomNav variant="bottom" currentTab={currentTab} onSelectTab={handleSelectTab} />
+              </div>
+            </div>
+          ) : !isMobile ? (
+            <>
+              <PlayerBar />
+              <RightDrawer />
+            </>
+          ) : null}
+
+          {/* IMMERSIVE NOW PLAYING OVERLAY */}
+          <ImmersiveNowPlaying />
+
+          {/* GLOBAL MODALS */}
+          <SettingsModal />
+          <EqualizerModal />
+          <WaveSettingsModal />
+          <WhatsNewModal />
+          <YearRecapModal />
+          <ZenStageModal />
         </div>
-      ) : (
-        <>
-          <PlayerBar />
-          <RightDrawer />
-        </>
       )}
-
-      {/* IMMERSIVE NOW PLAYING OVERLAY */}
-      <ImmersiveNowPlaying />
-
-      {/* GLOBAL MODALS */}
-      <SettingsModal />
-      <EqualizerModal />
-      <WaveSettingsModal />
-      <WhatsNewModal />
-      <YearRecapModal />
-      <ZenStageModal />
-    </div>
+    </>
   );
 }
 

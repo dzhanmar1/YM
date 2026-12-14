@@ -66,16 +66,16 @@
 input, textarea {
   user-select: text;
   -webkit-user-select: text;
-  caret-color: var(--accent);
+  caret-color: var(--dynamic-accent);
 }
 
 ::selection {
-  background-color: var(--accent);
-  color: #FFFFFF;
+  background-color: rgba(var(--dynamic-accent-rgb), 0.34);
+  color: #ffffff;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid rgba(var(--dynamic-accent-rgb), 0.78);
   outline-offset: 2px;
 }
 
@@ -89,11 +89,46 @@ html, body {
   font-size: 14px;
   line-height: 1.45;
   overflow: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   touch-action: manipulation;
   overscroll-behavior: none;
   color-scheme: dark;
   scroll-padding-bottom: calc(8.5rem + var(--sab));
+  scrollbar-color: #2D303A transparent;
+  scrollbar-width: thin;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overflow-x: clip;
+  overscroll-behavior: none;
+}
+
+button, a, [role="button"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.safe-top {
+  padding-top: var(--sat);
+}
+.safe-bottom {
+  padding-bottom: var(--sab);
+}
+.safe-left {
+  padding-left: var(--sal);
+}
+.safe-right {
+  padding-right: var(--sar);
 }
 
 /* YM Aura v2 Custom Scrollbar */
@@ -113,22 +148,22 @@ html, body {
 }
 
 /* Micro Equalizer Animation */
-@keyframes eq-bounce-1 {
+@keyframes eq-pulse-1 {
   0%, 100% { height: 4px; }
   50% { height: 14px; }
 }
-@keyframes eq-bounce-2 {
+@keyframes eq-pulse-2 {
   0%, 100% { height: 12px; }
   50% { height: 4px; }
 }
-@keyframes eq-bounce-3 {
+@keyframes eq-pulse-3 {
   0%, 100% { height: 6px; }
   50% { height: 16px; }
 }
 
-.eq-bar-1 { animation: eq-bounce-1 0.75s ease-in-out infinite; }
-.eq-bar-2 { animation: eq-bounce-2 0.65s ease-in-out infinite; }
-.eq-bar-3 { animation: eq-bounce-3 0.85s ease-in-out infinite; }
+.eq-bar-1 { animation: eq-pulse-1 0.75s ease-in-out infinite; }
+.eq-bar-2 { animation: eq-pulse-2 0.65s ease-in-out infinite; }
+.eq-bar-3 { animation: eq-pulse-3 0.85s ease-in-out infinite; }
 
 /* Micro Button interaction */
 button {
@@ -137,16 +172,6 @@ button {
 }
 button:active {
   transform: scale(0.96);
-}
-
-@keyframes heart-pop {
-  0% { transform: scale(1); }
-  45% { transform: scale(1.38); }
-  75% { transform: scale(0.92); }
-  100% { transform: scale(1); }
-}
-.animate-heart-pop {
-  animation: heart-pop 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
 /* Range input slider styling */
@@ -254,26 +279,11 @@ input[type="range"]:active::-webkit-slider-thumb {
 }
 
 .playerbar-cover-hover {
-  transition: transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.22s ease;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease;
 }
 .playerbar-cover-hover:hover {
   transform: scale(1.06);
   box-shadow: 0 8px 24px rgba(var(--dynamic-accent-rgb), 0.35);
-}
-
-/* Theme native browser surfaces */
-::selection {
-  background-color: rgba(var(--dynamic-accent-rgb), 0.32);
-  color: #ffffff;
-}
-
-input, textarea {
-  caret-color: var(--dynamic-accent);
-}
-
-:focus-visible {
-  outline: 2px solid rgba(var(--dynamic-accent-rgb), 0.65);
-  outline-offset: 2px;
 }
 
 /* Living Acoustic Glass Design Utilities (v0.4.2 Liquid Specular Rim System) */
@@ -486,7 +496,7 @@ input, textarea {
 
 .spring-press {
   transition:
-    transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1),
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 0.18s ease,
     border-color 0.18s ease,
     box-shadow 0.22s ease,
@@ -539,12 +549,12 @@ input, textarea {
 
 @keyframes heartPop {
   0% { transform: scale(1); }
-  35% { transform: scale(1.38); }
-  65% { transform: scale(0.9); }
+  38% { transform: scale(1.28); }
+  70% { transform: scale(0.95); }
   100% { transform: scale(1); }
 }
 .animate-heart-pop {
-  animation: heartPop 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: heartPop 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes sheetSlideUp {
@@ -559,7 +569,7 @@ input, textarea {
   animation: sheetSlideUp 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes eqBarBounce {
+@keyframes eqBarPulse {
   0%, 100% { transform: scaleY(0.28); }
   50% { transform: scaleY(1); }
 }
@@ -575,7 +585,7 @@ input, textarea {
   border-radius: 99px;
   background-color: var(--dynamic-accent);
   transform-origin: bottom;
-  animation: eqBarBounce 0.75s ease-in-out infinite;
+  animation: eqBarPulse 0.75s ease-in-out infinite;
 }
 .eq-bars span:nth-child(2) {
   animation-duration: 0.55s;
@@ -586,8 +596,8 @@ input, textarea {
   animation-delay: 0.28s;
 }
 
-/* Mobile specific touch styles */
-@media (max-width: 768px) {
+/* Mobile specific touch styles (portrait & phone landscape) */
+@media (max-width: 768px), (max-height: 520px) and (orientation: landscape) {
   ::-webkit-scrollbar {
     display: none;
     width: 0px;
@@ -595,13 +605,6 @@ input, textarea {
   }
   * {
     scrollbar-width: none;
-  }
-
-  .safe-top {
-    padding-top: var(--sat);
-  }
-  .safe-bottom {
-    padding-bottom: var(--sab);
   }
 
   .touch-ripple:active {
@@ -706,10 +709,7 @@ input, textarea {
 .ym-winter-frost .glass-surface::after {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 12px;
+  inset: 0;
   border-radius: inherit;
   z-index: 25;
   pointer-events: none;
@@ -724,9 +724,9 @@ input, textarea {
     ) top / 100% 1.5px no-repeat,
     linear-gradient(
       180deg,
-      rgba(224, 242, 255, 0.13) 0%,
-      rgba(205, 232, 255, 0.03) 55%,
-      transparent 100%
+      rgba(224, 242, 255, 0.13) 0px,
+      rgba(205, 232, 255, 0.03) 7px,
+      transparent 12px
     ) top / 100% 100% no-repeat;
 }
 

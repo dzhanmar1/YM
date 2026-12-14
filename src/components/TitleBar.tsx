@@ -37,6 +37,7 @@ export function TitleBar({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const setSettingsOpen = useWindowStore((s) => s.setSettingsOpen);
+  const setDesktopMiniMode = useWindowStore((s) => s.setDesktopMiniMode);
 
   const navStackLen = useNavigationStore((s) => s.stack.length);
   const navForwardLen = useNavigationStore((s) => s.forwardStack.length);
@@ -120,18 +121,20 @@ export function TitleBar({
   };
 
   const handleShowMini = async () => {
+    let width = 408;
+    let height = 164;
     try {
-      let width = 408;
-      let height = 164;
-      try {
-        if (localStorage.getItem('ym_mini_mode') === 'pill') {
-          width = 352;
-          height = 58;
-        }
-      } catch {}
+      if (localStorage.getItem('ym_mini_mode') === 'pill') {
+        width = 352;
+        height = 58;
+      }
+    } catch {}
+    setDesktopMiniMode(true);
+    try {
       await invoke('cmd_show_mini_player', { width, height });
     } catch (e) {
       console.warn('cmd_show_mini_player error:', e);
+      setDesktopMiniMode(false);
     }
   };
 

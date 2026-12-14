@@ -10,6 +10,22 @@ import { fileURLToPath } from 'node:url';
 // Force IPv4 lookup first across all Node.js operations
 dns.setDefaultResultOrder('ipv4first');
 
+// Keep-alive agents for upstream audio streaming so sequential Android/iOS Range requests reuse TLS sockets
+const streamHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  timeout: 30000,
+});
+const streamHttpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 32,
+  maxFreeSockets: 8,
+  timeout: 30000,
+});
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -20,7 +36,7 @@ const FILE_INFO_SIGN_KEY = 'p93jhgh689SBReK6ghtw62';
 const CLIENT_VERSION = 'YandexMusicAndroid/24023621';
 const BUILD_STARTED_AT = new Date().toISOString();
 
-let APP_VERSION = '0.6.1';
+let APP_VERSION = '0.7.0';
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
   if (pkgJson?.version) APP_VERSION = String(pkgJson.version);
@@ -868,38 +884,43 @@ function getJsonIPv4(url, extraHeaders = {}) {
   return getRequestIPv4(url, extraHeaders, true);
 }
 
-// Follow storage redirects and stream audio directly
-function streamWithRedirect(url, headers = {}, maxRedirects = 5) {
+// Follow storage redirects and stream audio directly with keep-alive pooling
+function streamWithRedirect(url, headers = {}, maxRedirects = 5, method = 'GET') {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
-    const req = https.get(
+    const mod = parsed.protocol === 'http:' ? http : https;
+    const agent = parsed.protocol === 'http:' ? streamHttpAgent : streamHttpsAgent;
+    const req = mod.request(
       parsed,
       {
+        method: method === 'HEAD' ? 'HEAD' : 'GET',
         family: 4,
+        agent,
         headers: {
           'User-Agent': CLIENT_VERSION,
           'X-Yandex-Music-Client': CLIENT_VERSION,
+          Connection: 'keep-alive',
           ...headers,
         },
-        timeout: 25000,
+        timeout: 20000,
       },
       (res) => {
-        if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
           if (maxRedirects <= 0) return reject(new Error('Too many audio redirects'));
           const nextUrl = res.headers.location.startsWith('http')
             ? res.headers.location
             : new URL(res.headers.location, url).href;
-          return resolve(streamWithRedirect(nextUrl, headers, maxRedirects - 1));
+          return resolve(streamWithRedirect(nextUrl, headers, maxRedirects - 1, method));
         }
         resolve(res);
       }
     );
     req.on('error', reject);
     req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Audio stream timeout'));
+      req.destroy(new Error('Audio stream timeout'));
     });
+    req.end();
   });
 }
 
@@ -1181,8 +1202,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // 3. Audio Streaming Proxy with Range Support (/api/stream)
-  if (pathname === '/api/stream') {
+  // 3. Audio Streaming Proxy with Range Support & Auto-Retry (/api/stream)
+  if (pathname === '/api/stream' && (req.method === 'GET' || req.method === 'HEAD')) {
     const trackId = reqUrl.searchParams.get('trackId');
     const token = reqUrl.searchParams.get('token') || req.headers.authorization?.replace(/^OAuth\s+/, '');
     const quality = reqUrl.searchParams.get('quality') || 'hq_320';
@@ -1202,41 +1223,75 @@ const server = http.createServer(async (req, res) => {
     try {
       const tokenHint = token.slice(-8);
       const cacheKey = `${trackId}:${quality}:${codecs}:${tokenHint}`;
-      const wasCached = Boolean(getCachedStream(cacheKey));
-      let resolved = await resolveTrackStream(trackId, token, quality, codecs);
+      const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
 
-      // Forward Range request from browser audio player
-      const forwardHeaders = {};
+      // Forward Range request cleanly from mobile/desktop audio players
+      const forwardHeaders = { Connection: 'keep-alive' };
       if (req.headers.range) {
         forwardHeaders['Range'] = req.headers.range;
       }
 
-      // Stream audio directly from storage node, following redirects
-      let audioRes = await streamWithRedirect(resolved.directUrl, forwardHeaders);
+      const RETRYABLE_UPSTREAM_STATUS = new Set([401, 403, 404, 410, 429, 500, 502, 503, 504]);
+      const openUpstream = async (forceRefresh) => {
+        if (forceRefresh) {
+          invalidateCachedStream(cacheKey);
+        }
+        const resolvedInfo = await resolveTrackStream(trackId, token, quality, codecs);
+        const upstream = await streamWithRedirect(resolvedInfo.directUrl, forwardHeaders, 5, method);
+        return { resolvedInfo, upstream };
+      };
 
-      // If a cached signed URL expired early (401/403/404/410), evict cache and re-resolve once
-      if (wasCached && [401, 403, 404, 410].includes(audioRes.statusCode)) {
-        audioRes.resume();
-        invalidateCachedStream(cacheKey);
-        resolved = await resolveTrackStream(trackId, token, quality, codecs);
-        audioRes = await streamWithRedirect(resolved.directUrl, forwardHeaders);
+      let resolved;
+      let audioRes;
+      try {
+        const initial = await openUpstream(false);
+        resolved = initial.resolvedInfo;
+        audioRes = initial.upstream;
+
+        // Automatic 1-time retry + fresh URL re-resolve on expired/denied/transient upstream error (403/410/5xx)
+        if (RETRYABLE_UPSTREAM_STATUS.has(audioRes.statusCode || 0)) {
+          audioRes.resume();
+          const retried = await openUpstream(true);
+          resolved = retried.resolvedInfo;
+          audioRes = retried.upstream;
+        }
+      } catch (firstErr) {
+        // Automatic 1-time retry + fresh URL re-resolve on socket reset / timeout
+        console.warn(`[Stream Retry] trackId=${trackId}: ${firstErr?.message || firstErr}`);
+        const retried = await openUpstream(true);
+        resolved = retried.resolvedInfo;
+        audioRes = retried.upstream;
       }
 
+      const statusCode =
+        audioRes.statusCode || (req.headers.range && audioRes.headers['content-range'] ? 206 : 200);
       const responseHeaders = {
         'Content-Type': resolved.mime || mimeFromCodecAndUrl(resolved.codec, resolved.directUrl),
         'Accept-Ranges': 'bytes',
+        Connection: 'keep-alive',
+        'Keep-Alive': 'timeout=60',
+        'Cache-Control': 'private, no-transform',
         'X-Audio-Codec': resolved.codec || 'mp3',
         'X-Audio-Bitrate': String(resolved.bitrate || 320),
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
         'Access-Control-Allow-Headers': 'Range, Authorization',
-        'Access-Control-Expose-Headers': 'X-Audio-Codec, X-Audio-Bitrate, Content-Range, Content-Length',
+        'Access-Control-Expose-Headers':
+          'X-Audio-Codec, X-Audio-Bitrate, Content-Range, Content-Length, Accept-Ranges, ETag',
       };
 
       if (audioRes.headers['content-range']) responseHeaders['Content-Range'] = audioRes.headers['content-range'];
       if (audioRes.headers['content-length']) responseHeaders['Content-Length'] = audioRes.headers['content-length'];
+      if (audioRes.headers['etag']) responseHeaders['ETag'] = audioRes.headers['etag'];
+      if (audioRes.headers['last-modified']) responseHeaders['Last-Modified'] = audioRes.headers['last-modified'];
 
-      res.writeHead(audioRes.statusCode || 200, responseHeaders);
+      res.writeHead(statusCode, responseHeaders);
+
+      if (method === 'HEAD') {
+        audioRes.resume();
+        res.end();
+        return;
+      }
 
       // Prevent upstream socket leaks ONLY when client aborts before response completes
       res.on('close', () => {
@@ -1244,7 +1299,7 @@ const server = http.createServer(async (req, res) => {
       });
       audioRes.on('error', (streamErr) => {
         console.error(`[Audio Upstream Error] trackId=${trackId}:`, streamErr.message);
-        if (!res.writableEnded) res.end();
+        if (!res.writableEnded && !res.destroyed) res.destroy();
       });
 
       audioRes.pipe(res);
@@ -1427,6 +1482,9 @@ const server = http.createServer(async (req, res) => {
         const h = {
           'Content-Type': mime,
           'Accept-Ranges': 'bytes',
+          Connection: 'keep-alive',
+          'Keep-Alive': 'timeout=60',
+          'Cache-Control': 'private, no-transform',
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
           'Access-Control-Allow-Headers': 'Range',
@@ -1644,6 +1702,9 @@ const server = http.createServer(async (req, res) => {
     });
   });
 });
+
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[YM PWA Server] Listening on http://0.0.0.0:${PORT} (IPv4 strict mode active)`);

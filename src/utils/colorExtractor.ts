@@ -28,9 +28,56 @@ export const DEFAULT_PALETTE: DynamicPalette = {
   isAchromatic: false,
 };
 
+const PALETTE_CACHE_MAX = 150;
 const paletteCache = new Map<string, DynamicPalette>();
+const pendingExtractions = new Map<string, Promise<DynamicPalette>>();
+let sharedCanvas: HTMLCanvasElement | null = null;
+let sharedCanvasCtx: CanvasRenderingContext2D | null = null;
 let currentPalette: DynamicPalette = DEFAULT_PALETTE;
 const accentListeners = new Set<(palette: DynamicPalette) => void>();
+
+function normalizeCoverCacheKey(coverUrl: string): string {
+  // Share LRU cache across different Yandex cover sizes (e.g. 100x100 vs 200x200 vs 600x600)
+  return coverUrl.replace(/\/\d+x\d+(?=[?#]|$)/, '/%%');
+}
+
+function getFromPaletteLru(key: string): DynamicPalette | undefined {
+  const hit = paletteCache.get(key);
+  if (!hit) return undefined;
+  // Promote to most-recently-used position
+  paletteCache.delete(key);
+  paletteCache.set(key, hit);
+  return hit;
+}
+
+function setInPaletteLru(key: string, palette: DynamicPalette): void {
+  if (paletteCache.has(key)) {
+    paletteCache.delete(key);
+  }
+  paletteCache.set(key, palette);
+  while (paletteCache.size > PALETTE_CACHE_MAX) {
+    const oldest = paletteCache.keys().next().value;
+    if (!oldest) break;
+    paletteCache.delete(oldest);
+  }
+}
+
+function getSharedExtractionContext(size: number): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (!sharedCanvas) {
+    sharedCanvas = document.createElement('canvas');
+    sharedCanvas.width = size;
+    sharedCanvas.height = size;
+    sharedCanvasCtx = sharedCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  return sharedCanvasCtx;
+}
+
+export function getCachedPalette(coverUrl?: string | null): DynamicPalette | null {
+  if (!coverUrl) return null;
+  const hit = getFromPaletteLru(normalizeCoverCacheKey(coverUrl));
+  return hit ?? null;
+}
 
 export function getCurrentAccentRgb(): RGBFloat {
   return currentPalette.normalizedRgb;
@@ -316,42 +363,50 @@ export function extractPaletteFromCover(coverUrl?: string | null): Promise<Dynam
   if (!coverUrl || typeof document === 'undefined') {
     return Promise.resolve(DEFAULT_PALETTE);
   }
-  const cached = paletteCache.get(coverUrl);
+  const cacheKey = normalizeCoverCacheKey(coverUrl);
+  const cached = getFromPaletteLru(cacheKey);
   if (cached) return Promise.resolve(cached);
 
-  return new Promise((resolve) => {
+  const pending = pendingExtractions.get(cacheKey);
+  if (pending) return pending;
+
+  const promise = new Promise<DynamicPalette>((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
 
-    const finish = (palette: DynamicPalette) => {
-      if (paletteCache.size > 160) {
-        const oldest = paletteCache.keys().next().value;
-        if (oldest) paletteCache.delete(oldest);
+    let settled = false;
+    const finish = (palette: DynamicPalette, cacheResult = true) => {
+      if (settled) return;
+      settled = true;
+      pendingExtractions.delete(cacheKey);
+      if (cacheResult) {
+        setInPaletteLru(cacheKey, palette);
       }
-      paletteCache.set(coverUrl, palette);
       resolve(palette);
     };
 
     img.onload = () => {
       try {
         const size = 36;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return finish(DEFAULT_PALETTE);
+        const ctx = getSharedExtractionContext(size);
+        if (!ctx) return finish(DEFAULT_PALETTE, false);
 
+        ctx.clearRect(0, 0, size, size);
         ctx.drawImage(img, 0, 0, size, size);
         const data = ctx.getImageData(0, 0, size, size).data;
-        finish(buildPaletteFromImageData(data));
+        finish(buildPaletteFromImageData(data), true);
       } catch {
-        finish(DEFAULT_PALETTE);
+        finish(DEFAULT_PALETTE, false);
       }
     };
 
-    img.onerror = () => finish(DEFAULT_PALETTE);
+    img.onerror = () => finish(DEFAULT_PALETTE, false);
     img.src = coverUrl;
   });
+
+  pendingExtractions.set(cacheKey, promise);
+  return promise;
 }
 
 export function applyCssPalette(palette: DynamicPalette): void {

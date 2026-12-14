@@ -21,6 +21,7 @@ import {
   AudioWaveform,
   MessageSquare,
   ShieldOff,
+  Smartphone,
 } from 'lucide-react';
 import * as api from '../api';
 import { triggerHaptic } from '../utils/haptics';
@@ -32,12 +33,12 @@ import { useEqualizerStore } from '../store/equalizerStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useUpdaterStore } from '../store/updaterStore';
 import { useCensorStore } from '../store/censorStore';
-import { useIsMobile } from '../hooks/useIsMobile';
+import { useViewportMode } from '../hooks/useIsMobile';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import type { CacheMode, CacheStats, AudioQuality } from '../types';
 
 export function SettingsPage() {
-  const isMobile = useIsMobile();
+  const { isMobile, isMobileLandscape } = useViewportMode();
   const { isInstallable, isInstalled, promptInstall } = usePwaInstall();
   const status = useAuthStore((s) => s.status);
   const logout = useAuthStore((s) => s.logout);
@@ -50,6 +51,8 @@ export function SettingsPage() {
   const setRedWatchEnabled = useWindowStore((s) => s.setRedWatchEnabled);
   const hapticsEnabled = useWindowStore((s) => s.hapticsEnabled);
   const setHapticsEnabled = useWindowStore((s) => s.setHapticsEnabled);
+  const landscapeAutoZen = useWindowStore((s) => s.landscapeAutoZen);
+  const setLandscapeAutoZen = useWindowStore((s) => s.setLandscapeAutoZen);
   const dynamicAccentEnabled = useWindowStore((s) => s.dynamicAccentEnabled);
   const setDynamicAccentEnabled = useWindowStore((s) => s.setDynamicAccentEnabled);
   const winterSnowEnabled = useWindowStore((s) => s.winterSnowEnabled);
@@ -168,7 +171,7 @@ export function SettingsPage() {
   return (
     <div
       className={`h-full flex flex-col gap-5 text-dark-on-surface select-none ${
-        isMobile ? 'p-4 pb-36' : 'p-6'
+        isMobile ? (isMobileLandscape ? 'p-4 pb-20' : 'p-4 pb-36') : 'p-6'
       }`}
     >
       {/* Account Section */}
@@ -193,7 +196,7 @@ export function SettingsPage() {
           <button
             type="button"
             onClick={logout}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all"
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-[color,border-color,transform] cursor-pointer"
           >
             <LogOut size={14} />
             <span>Выйти</span>
@@ -214,7 +217,7 @@ export function SettingsPage() {
           <button
             type="button"
             onClick={() => setEqModalOpen(true)}
-            className="px-3 py-1 rounded-lg bg-accent/15 border border-accent/40 text-accent font-label text-label-sm font-semibold active:scale-95 transition-all hover:bg-accent/25"
+            className="px-3 py-1 rounded-lg bg-accent/15 border border-accent/40 text-accent font-label text-label-sm font-semibold active:scale-95 transition-[background-color,transform] hover:bg-accent/25 cursor-pointer"
           >
             Эквалайзер
           </button>
@@ -252,7 +255,7 @@ export function SettingsPage() {
               <div
                 key={q.id}
                 onClick={() => setAudioQuality(q.id as AudioQuality)}
-                className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer active:scale-[0.99] transition-all ${
+                className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer active:scale-[0.99] transition-[background-color,border-color,color,transform] ${
                   isSelected
                     ? 'bg-accent/15 border-accent text-dark-on-surface shadow-sm'
                     : 'bg-dark-surface-container/50 border-dark-outline-variant/40 text-muted hover:border-dark-on-surface/40'
@@ -356,7 +359,7 @@ export function SettingsPage() {
               refreshCensorDb(true);
             }}
             disabled={censorDbLoading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface hover:border-accent/50 bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-50 shrink-0 self-start sm:self-center cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface hover:border-accent/50 bg-dark-surface-container text-label-sm active:scale-95 transition-[border-color,color,transform] disabled:opacity-50 shrink-0 self-start sm:self-center cursor-pointer"
           >
             {censorDbLoading ? (
               <Loader2 size={14} className="animate-spin text-accent" />
@@ -395,7 +398,7 @@ export function SettingsPage() {
             type="button"
             onClick={handleClearHistory}
             disabled={historyCount === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-[color,border-color,transform] disabled:opacity-40 cursor-pointer"
           >
             {historyCleared ? (
               <>
@@ -447,7 +450,7 @@ export function SettingsPage() {
                 type="button"
                 onClick={() => handleClearCache(true)}
                 disabled={clearing || (cacheStats?.count ?? 0) <= (cacheStats?.pinned_count ?? 0)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-[color,border-color,transform] disabled:opacity-40 cursor-pointer"
                 title="Удалить только автокэш, оставив вручную сохранённые треки"
               >
                 <Trash2 size={13} />
@@ -459,7 +462,7 @@ export function SettingsPage() {
               type="button"
               onClick={() => handleClearCache(false)}
               disabled={clearing || cacheStats?.count === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-muted hover:text-dark-on-surface bg-dark-surface-container text-label-sm active:scale-95 transition-[color,border-color,transform] disabled:opacity-40 cursor-pointer"
             >
               {cleared ? (
                 <>
@@ -508,7 +511,7 @@ export function SettingsPage() {
                         triggerHaptic('selection');
                         handleCacheSettingsChange(opt.id, curLimit);
                       }}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                         active
                           ? 'bg-accent text-white shadow-sm'
                           : 'text-muted hover:text-dark-on-surface'
@@ -553,7 +556,7 @@ export function SettingsPage() {
                         triggerHaptic('selection');
                         handleCacheSettingsChange(curMode, opt.mb);
                       }}
-                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold transition-colors cursor-pointer ${
                         active
                           ? 'bg-accent text-white shadow-sm'
                           : 'text-muted hover:text-dark-on-surface'
@@ -590,7 +593,7 @@ export function SettingsPage() {
             <button
               type="button"
               onClick={() => promptInstall()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-accent text-dark-surface font-headline font-bold text-label-sm shadow-md active:scale-95 transition-all shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-accent text-dark-surface font-headline font-bold text-label-sm shadow-md active:scale-95 transition-transform shrink-0 cursor-pointer"
             >
               <Download size={14} />
               <span>Установить</span>
@@ -792,7 +795,7 @@ export function SettingsPage() {
                       triggerHaptic('selection');
                       setCrossfadeSeconds(sec);
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold transition-colors cursor-pointer ${
                       active
                         ? 'bg-accent text-white shadow-sm'
                         : 'text-muted hover:text-dark-on-surface'
@@ -894,7 +897,7 @@ export function SettingsPage() {
         </section>
       )}
 
-      {/* Haptics & Feel Section (Mobile PWA) */}
+      {/* Haptics, Gestures & Mobile Rotation Section */}
       <section className="bg-dark-surface-container-low border border-dark-outline-variant/40 rounded-xl p-4 sm:p-5 flex flex-col gap-3">
         <div className="flex items-center gap-2">
           <Vibrate size={16} className="text-accent" />
@@ -903,13 +906,16 @@ export function SettingsPage() {
           </h2>
         </div>
 
-        <div
+        <button
+          type="button"
+          role="switch"
+          aria-checked={hapticsEnabled}
           onClick={() => {
             const next = !hapticsEnabled;
             setHapticsEnabled(next);
             if (next) setTimeout(() => triggerHaptic('success'), 20);
           }}
-          className="flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+          className="w-full min-h-[56px] text-left flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
         >
           <div className="min-w-0">
             <span className="font-title text-title-sm text-dark-on-surface">
@@ -931,7 +937,43 @@ export function SettingsPage() {
               }`}
             />
           </div>
-        </div>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={landscapeAutoZen}
+          onClick={() => {
+            const next = !landscapeAutoZen;
+            setLandscapeAutoZen(next);
+            triggerHaptic('selection');
+          }}
+          className="w-full min-h-[56px] text-left flex items-center justify-between p-3 rounded-lg bg-dark-surface-container/50 border border-dark-outline-variant/40 cursor-pointer spring-press"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Smartphone size={16} className="text-accent shrink-0 rotate-90" />
+            <div className="min-w-0">
+              <span className="font-title text-title-sm text-dark-on-surface">
+                Авто-Zen при повороте телефона
+              </span>
+              <p className="font-body text-label-xs text-muted mt-0.5">
+                Автоматически открывает полноэкранный Zen-режим при горизонтальном повороте во время воспроизведения и закрывает при возврате в портрет
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ml-4 ${
+              landscapeAutoZen ? 'bg-accent' : 'bg-dark-surface-container-highest'
+            }`}
+          >
+            <div
+              className={`w-4 h-4 rounded-full bg-dark-on-surface absolute top-1 transition-transform ${
+                landscapeAutoZen ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </div>
+        </button>
       </section>
 
       {/* App Updates & Version Section */}
@@ -977,7 +1019,7 @@ export function SettingsPage() {
             <button
               type="button"
               onClick={() => openWhatsNew('changelog')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface-variant hover:text-dark-on-surface hover:border-dark-outline bg-dark-surface-container text-label-sm transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface-variant hover:text-dark-on-surface hover:border-dark-outline bg-dark-surface-container text-label-sm transition-colors cursor-pointer"
             >
               <History size={14} />
               <span>Что нового</span>
@@ -987,7 +1029,7 @@ export function SettingsPage() {
               type="button"
               onClick={() => checkForUpdates(false)}
               disabled={updateStatus === 'checking' || updateStatus === 'downloading'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface hover:border-accent/50 bg-dark-surface-container text-label-sm disabled:opacity-50 transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dark-outline-variant text-dark-on-surface hover:border-accent/50 bg-dark-surface-container text-label-sm disabled:opacity-50 transition-colors cursor-pointer"
             >
               {updateStatus === 'checking' ? (
                 <Loader2 size={14} className="animate-spin text-accent" />
@@ -1001,7 +1043,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 onClick={installUpdate}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-label-sm font-semibold shadow-sm transition-all cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-label-sm font-semibold shadow-sm transition-colors cursor-pointer"
               >
                 <Download size={14} />
                 <span>{updateInfo.source === 'tauri' || updateInfo.source === 'pwa' ? 'Обновить' : 'Скачать'}</span>
@@ -1028,8 +1070,11 @@ export function SettingsPage() {
         {updateStatus === 'downloading' && (
           <div className="w-full h-1.5 rounded-full bg-dark-surface-container overflow-hidden">
             <div
-              className="h-full bg-accent transition-all duration-150"
-              style={{ width: `${updateProgress}%` }}
+              className="h-full w-full bg-accent origin-left will-change-transform"
+              style={{
+                transform: `scaleX(${Math.max(0, Math.min(1, updateProgress / 100))})`,
+                transformOrigin: 'left center',
+              }}
             />
           </div>
         )}
