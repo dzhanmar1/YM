@@ -4,6 +4,10 @@ description: Architectural invariants, platform pitfalls, and engineering guardr
 
 # YM Engineering Guardrails
 
+> ⚠️ **ВАЖНО (Интеграция с экосистемой Loom — НЕ УДАЛЯТЬ!):**
+> Проект `ym-desktop` аддитивно интегрирован с закрытым браузером **Loom** и облачным сервисом **`loom-cloud`** (`src/hooks/useLoomBridge.ts`, `window.__YM_LOOM_BRIDGE__`, `ym:media:state` / `loom:media:cmd`, встроенный режим `?loom=1` / `html[data-loom="1"]` в Linear Dark, воспроизведение `TrackItem.external_url` с `source: 'loom-cloud'`).
+> Перед рефакторингом `App.tsx`, `TitleBar.tsx`, `playerStore.ts`, `types/index.ts` или `styles/index.css` **обязательно прочитай [`LOOM_INTEGRATION.md`](./LOOM_INTEGRATION.md)** и сохраняй эти контракты рабочими!
+
 ## Environment & Shell
 - Workspace shell is Windows PowerShell 5.1: NEVER use `&&` or `||`; chain commands with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE };`.
 - Always check real exit codes before claiming any build or test passed.

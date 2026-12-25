@@ -38,6 +38,7 @@ import { useViewportMode } from './hooks/useIsMobile';
 import { useDynamicAccent } from './hooks/useDynamicAccent';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useRedWatchBridge } from './hooks/useRedWatchBridge';
+import { isLoomEmbedded, useLoomBridge } from './hooks/useLoomBridge';
 import { triggerHaptic } from './utils/haptics';
 
 function findVerticalScrollContainer(root: HTMLElement | null): HTMLElement | null {
@@ -71,6 +72,8 @@ export function App() {
   const status = useAuthStore((s) => s.status);
   const isLoading = useAuthStore((s) => s.isLoading);
   const checkAuth = useAuthStore((s) => s.checkAuth);
+  const loomEmbedded = isLoomEmbedded();
+  useLoomBridge(Boolean(status?.authenticated));
 
   const eqOpen = useEqualizerStore((s) => s.modalOpen);
   const setEqOpen = useEqualizerStore((s) => s.setModalOpen);
@@ -329,6 +332,11 @@ export function App() {
     }
     // Non-blocking background initialization of FckCensor DB (uses 6h localStorage cache)
     useCensorStore.getState().initDb().catch(() => {});
+
+    // Suppress WhatsNewModal and PWA update banners when embedded inside Loom Browser (?loom=1)
+    if (isLoomEmbedded()) {
+      return undefined;
+    }
 
     const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.7.0';
     try {
@@ -858,7 +866,7 @@ export function App() {
           <SettingsModal />
           <EqualizerModal />
           <WaveSettingsModal />
-          <WhatsNewModal />
+          {!loomEmbedded && <WhatsNewModal />}
           <YearRecapModal />
           <ZenStageModal />
         </div>

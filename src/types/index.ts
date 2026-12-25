@@ -8,6 +8,10 @@ export interface TrackItem {
   album_title?: string;
   album_id?: string;
   available: boolean;
+  /** Optional direct external audio stream URL (e.g. Loom Cloud) */
+  external_url?: string;
+  /** Track origin: Yandex Music (default) or Loom Cloud */
+  source?: 'yandex' | 'loom-cloud';
 }
 
 export interface Playlist {

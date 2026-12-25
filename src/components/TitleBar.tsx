@@ -16,6 +16,7 @@ import {
 import { useWindowStore } from '../store/windowStore';
 import { useNavigationStore } from '../store/navigationStore';
 import { useUpdaterStore } from '../store/updaterStore';
+import { isLoomEmbedded } from '../hooks/useLoomBridge';
 
 export type AppTab = 'landing' | 'collection' | 'search';
 
@@ -50,6 +51,7 @@ export function TitleBar({
   const updateAvailable = useUpdaterStore((s) => s.status === 'available');
   const updateInfo = useUpdaterStore((s) => s.updateInfo);
   const openWhatsNew = useUpdaterStore((s) => s.openWhatsNew);
+  const loomEmbedded = isLoomEmbedded();
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -149,26 +151,32 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       onMouseDown={handleTitleBarMouseDown}
-      className="h-12 shrink-0 flex items-center justify-between pl-3.5 pr-0 bg-[#10131C]/96 border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(var(--accent-rgb),0.2)] select-none z-50"
+      className={`${
+        loomEmbedded
+          ? 'h-10 bg-[#0B0C0E]/96 shadow-none'
+          : 'h-12 bg-[#10131C]/96 shadow-[inset_0_-1px_0_rgba(var(--accent-rgb),0.2)]'
+      } shrink-0 flex items-center justify-between pl-3.5 pr-0 border-b border-white/[0.08] select-none z-50`}
     >
       {/* LEFT: Brand Mark + History Navigation */}
       <div data-tauri-drag-region className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={() => onSelectTab('landing')}
-          className="flex items-center gap-2.5 spring-press cursor-pointer"
-          title="На Главную"
-        >
-          <div
-            className="w-7 h-7 rounded-lg text-white flex items-center justify-center font-black text-[12px] tracking-tight shadow-md transition-colors border border-white/25"
-            style={{
-              backgroundColor: 'var(--dynamic-accent)',
-              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 4px 14px -2px rgba(var(--dynamic-accent-rgb), 0.55)',
-            }}
+        {!loomEmbedded && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('landing')}
+            className="flex items-center gap-2.5 spring-press cursor-pointer"
+            title="На Главную"
           >
-            YM
-          </div>
-        </button>
+            <div
+              className="w-7 h-7 rounded-lg text-white flex items-center justify-center font-black text-[12px] tracking-tight shadow-md transition-colors border border-white/25"
+              style={{
+                backgroundColor: 'var(--dynamic-accent)',
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 4px 14px -2px rgba(var(--dynamic-accent-rgb), 0.55)',
+              }}
+            >
+              YM
+            </div>
+          </button>
+        )}
 
         <div className="flex items-center gap-1">
           <button
@@ -234,18 +242,18 @@ export function TitleBar({
             >
               <X size={13} />
             </button>
-          ) : (
+          ) : !loomEmbedded ? (
             <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-muted/80">
               Ctrl K
             </kbd>
-          )}
+          ) : null}
         </div>
       </div>
 
       {/* RIGHT: Quick Actions & Window Controls */}
       <div className="flex items-center h-full">
         <div className="flex items-center gap-1.5 mr-2">
-          {updateAvailable && updateInfo && (
+          {!loomEmbedded && updateAvailable && updateInfo && (
             <button
               type="button"
               onClick={() => openWhatsNew('update')}
@@ -257,7 +265,7 @@ export function TitleBar({
             </button>
           )}
 
-          {isTauri() && (
+          {!loomEmbedded && isTauri() && (
             <button
               type="button"
               onClick={handleShowMini}
@@ -272,16 +280,16 @@ export function TitleBar({
             type="button"
             onClick={() => setSettingsOpen(true)}
             className="glass-btn relative w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-white spring-press cursor-pointer"
-            title={updateAvailable ? 'Доступно обновление — Настройки' : 'Настройки'}
+            title={!loomEmbedded && updateAvailable ? 'Доступно обновление — Настройки' : 'Настройки'}
           >
             <Settings size={14} />
-            {updateAvailable && (
+            {!loomEmbedded && updateAvailable && (
               <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-accent shadow-[0_0_8px_var(--accent)]" />
             )}
           </button>
         </div>
 
-        {isTauri() && (
+        {!loomEmbedded && isTauri() && (
           <div className="flex items-center h-full border-l border-white/[0.06]">
             <button
               type="button"

@@ -850,6 +850,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       for (const track of candidates) {
         if (!track?.id || preResolvedUrls[track.id]) continue;
+        if (track.external_url) {
+          set((s) => {
+            const entries = Object.entries(s.preResolvedUrls).slice(-18);
+            return { preResolvedUrls: { ...Object.fromEntries(entries), [track.id]: track.external_url! } };
+          });
+          continue;
+        }
         const isTrackLiked = get().likedIds.has(track.id);
 
         const { activeAudioUrl } = buildTrackCensorInfo(track);
@@ -905,9 +912,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       sourceName?: string
     ) => {
       const reqId = ++latestPlayRequestId;
-      const { censorState, activeAudioUrl } = buildTrackCensorInfo(track);
+      const directExternalUrl = track.external_url?.trim() || '';
+      const isLoomCloudTrack = track.source === 'loom-cloud' || Boolean(directExternalUrl);
+      const { censorState, activeAudioUrl } = isLoomCloudTrack
+        ? { censorState: null, activeAudioUrl: null }
+        : buildTrackCensorInfo(track);
 
-      const preUrl = activeAudioUrl
+      const preUrl = directExternalUrl
+        ? directExternalUrl
+        : activeAudioUrl
         ? get().preResolvedUrls[track.id] || api.getPreResolvedWebExternalProxyUrl(activeAudioUrl)
         : get().preResolvedUrls[track.id] || api.getPreResolvedWebStreamUrl(track.id);
 
@@ -989,12 +1002,26 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         });
       }
 
-      // Report play start to official Yandex POST /play-audio (syncs History & My Wave)
+      // Report play start to official Yandex POST /play-audio (skip for Loom Cloud external tracks)
       const { waveMode: isWave, waveStationId: wStationId, waveBatchId: wBatchId, waveSessionId: wSessionId } = get();
-      startPlayAudioSession(track, isWave || isWavePlay, wSessionId);
+      if (isLoomCloudTrack) {
+        flushCurrentPlayReport('switch');
+        activePlaySession = null;
+      } else {
+        startPlayAudioSession(track, isWave || isWavePlay, wSessionId);
+      }
 
       // Fetch real stream metadata (codec/bitrate) asynchronously
-      if (activeAudioUrl) {
+      if (isLoomCloudTrack) {
+        set({
+          streamMeta: {
+            url: resolvedStreamUrl,
+            codec: 'audio',
+            bitrate: 0,
+            quality: 'loom-cloud',
+          },
+        });
+      } else if (activeAudioUrl) {
         set({
           streamMeta: {
             url: resolvedStreamUrl,
@@ -1014,16 +1041,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           .catch(() => {});
       }
 
-      // Automatically load synchronized lyrics for the track
-      useLyricsStore
-        .getState()
-        .loadLyrics(track.id, track.title, track.artists?.[0], Math.round((track.duration_ms || 0) / 1000));
+      // Automatically load synchronized lyrics for Yandex tracks (skip for Loom Cloud audio)
+      if (!isLoomCloudTrack) {
+        useLyricsStore
+          .getState()
+          .loadLyrics(track.id, track.title, track.artists?.[0], Math.round((track.duration_ms || 0) / 1000));
+      }
 
       // Pre-resolve next/prev tracks for instant Lock Screen switching & standby prebuffering
       get().warmNeighborTracks();
 
       // If in Wave mode, report trackStarted and persist recent freshness memory + station cursor
-      if (isWave && wStationId) {
+      if (!isLoomCloudTrack && isWave && wStationId) {
         recordWaveTrackHeard(track);
         saveStationCursor(wStationId, formatRotorQueueCursor(track));
         if (wBatchId || wSessionId) {

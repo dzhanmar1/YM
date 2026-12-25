@@ -54,6 +54,32 @@
   --mobile-mini-player-height: 58px;
 }
 
+/* Loom Browser Embedded Mode (?loom=1) — Linear Dark Palette (НЕ УДАЛЯТЬ) */
+html[data-loom="1"] {
+  --bg-app: #0B0C0E;
+  --bg-sidebar: #111216;
+  --bg-card: #16181E;
+  --bg-card-hover: #1C1F27;
+  --bg-active: #232630;
+  --bg-highest: #2B2F3B;
+
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-medium: rgba(255, 255, 255, 0.08);
+  --border-high: rgba(255, 255, 255, 0.14);
+
+  --accent-rgb: 94, 106, 210;
+  --dynamic-accent-rgb: 94, 106, 210;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+html[data-loom="1"] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+html[data-loom="1"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
