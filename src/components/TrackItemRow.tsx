@@ -103,6 +103,7 @@ export const TrackItemRow = memo(function TrackItemRow({
   const leftActionRef = useRef<HTMLDivElement | null>(null);
   const rightActionRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const lastTouchEndRef = useRef(0);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -216,6 +217,7 @@ export const TrackItemRow = memo(function TrackItemRow({
   }, []);
 
   const handleRowTouchEnd = useCallback(() => {
+    lastTouchEndRef.current = performance.now();
     const state = rowGesture.current;
     if (state.rafId) cancelAnimationFrame(state.rafId);
 
@@ -448,11 +450,17 @@ export const TrackItemRow = memo(function TrackItemRow({
           {/* Foreground Card */}
           <div
             ref={rowContentRef}
+            onClick={() => {
+              if (lastTouchEndRef.current > 0 && performance.now() - lastTouchEndRef.current < 450) {
+                return;
+              }
+              handlePlayClick();
+            }}
             onTouchStart={handleRowTouchStart}
             onTouchMove={handleRowTouchMove}
             onTouchEnd={handleRowTouchEnd}
             onTouchCancel={handleRowTouchEnd}
-            className={`relative z-10 touch-pan-y flex items-center gap-3 px-2.5 py-2 rounded-xl transition-colors ${
+            className={`relative z-10 touch-pan-y flex items-center gap-3 px-2.5 py-2 rounded-xl transition-colors cursor-pointer ${
               isCurrent
                 ? 'bg-dark-surface-container-high border border-accent/35 shadow-sm'
                 : 'bg-dark-surface-container/60 border border-transparent active:bg-dark-surface-container-high/80'
@@ -534,6 +542,7 @@ export const TrackItemRow = memo(function TrackItemRow({
             {/* Like & More Actions */}
             <div
               className="flex items-center gap-0.5 shrink-0"
+              onClick={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
